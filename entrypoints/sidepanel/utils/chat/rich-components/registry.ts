@@ -15,8 +15,10 @@
  *     解析 + 归一化），图表 option 由宿主从列式数据「派生」（derive-chart.ts），
  *     模型内容永不构成可执行代码——它连坐标轴与系列结构都不再书写，
  *     长度错配类语义错误在结构上不可能发生；
- *   - 渲染分两级隔离：同步组件（stat / table / timeline / tree / insight）
- *     走「校验 + 全量转义 + 受控模板」产出可信 HTML（component-blocks.ts）；
+ *   - 渲染分两级隔离：同步组件（stat / bars / table / timeline / tree / insight，
+ *     以及条目组 steps / cards、卡片式流程图 flow）走「校验 + 全量转义 + 受控模板」
+ *     产出可信 HTML（component-blocks.ts / item-list.ts / flow-diagram.ts）；原生 DSL
+ *     围栏（mermaid / plantuml）只由各自的渲染器解析，模型字符串同样不进标记位置；
  *     图表经 echarts-option-sanitizer 净化后仅在 manifest 沙箱页
  *     （无任何 chrome.* 权限、独立源）的 iframe 内渲染。
  *
@@ -40,7 +42,11 @@ export type RichComponentId =
   | 'tree'
   | 'insight'
   | 'diagram'
-  | 'diff';
+  | 'diff'
+  | 'steps'
+  | 'cards'
+  | 'bars'
+  | 'flow';
 
 /**
  * 组件的**承载形式**——决定模型怎么写、渲染器怎么收：
@@ -72,7 +78,8 @@ export interface RichComponentSpec {
 
 /**
  * 组件目录。顺序即提示词出现顺序：chart（命中率担当）在前，其余信封
- * 组件按使用频率排列；原生围栏组件殿后。
+ * 组件按使用频率排列（bars 紧随 stat：都是「指标」类）；原生围栏组件殿后
+ * （条目组与流程图排在最后：追加在末尾对既有 system 前缀缓存的扰动最小）。
  */
 export const RICH_COMPONENTS: readonly RichComponentSpec[] = [
   {
@@ -87,6 +94,14 @@ export const RICH_COMPONENTS: readonly RichComponentSpec[] = [
     form: 'envelope',
     fenceLangs: ['stat-card', 'stats'],
     envelopeType: 'stat',
+    defaultEnabled: true,
+  },
+  // 指标条：每个指标一行（名称 + 数值 + 右侧结论），列式数据故走统一信封
+  {
+    id: 'bars',
+    form: 'envelope',
+    fenceLangs: [],
+    envelopeType: 'bars',
     defaultEnabled: true,
   },
   {
@@ -127,6 +142,30 @@ export const RICH_COMPONENTS: readonly RichComponentSpec[] = [
     id: 'diff',
     form: 'native',
     fenceLangs: ['diff'],
+    defaultEnabled: true,
+  },
+  // 条目组（图标 + 标题 + 说明）：两者共用一套条目语法与同一个构建器
+  // （item-list.ts），只是外观预设不同——steps 是无边框的正文排版，cards
+  // 是带分隔线的卡片容器。按语义选名字，比让模型记「layout=…」参数更不易写错。
+  // 单数名是对应的兼容别名（模型偶发的单复数笔误），不进提示词。
+  {
+    id: 'steps',
+    form: 'native',
+    fenceLangs: ['steps', 'step'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'cards',
+    form: 'native',
+    fenceLangs: ['cards', 'card'],
+    defaultEnabled: true,
+  },
+  // 卡片式流程 / 分层图：层 → 节点 → 内容行是嵌套结构，信封装不下，走行级 DSL
+  // （flow-diagram.ts）。flowchart 是兼容别名，不进提示词。
+  {
+    id: 'flow',
+    form: 'native',
+    fenceLangs: ['flow', 'flowchart'],
     defaultEnabled: true,
   },
 ];

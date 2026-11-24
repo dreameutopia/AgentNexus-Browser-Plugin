@@ -456,19 +456,6 @@ class BackgroundWebSocket {
   public getScreenShareHandler(): ScreenShareSignalHandler {
     return this.screenShareHandler;
   }
-
-  /**
-   * 请求后端发送文件
-   * @param absolutePath 文件的绝对路径
-   * @param timeoutMs 超时时间（毫秒）
-   */
-  public async requestFileFromBackend(
-    absolutePath: string,
-    timeoutMs?: number
-  ): Promise<{ fileName: string; data: ArrayBuffer }> {
-    await this.ensureInitialized();
-    return this.fileHandler.requestFileFromBackend(absolutePath, timeoutMs);
-  }
 }
 
 // 创建并导出单例实例

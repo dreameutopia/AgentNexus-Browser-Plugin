@@ -903,7 +903,7 @@ export async function domActionPayload(
       ].includes((element as HTMLInputElement).type)
     )
       return reject(
-        'UNSUPPORTED_FILL：勾选控件使用 set_checked；文件使用上传工具，按钮使用 click。',
+        'UNSUPPORTED_FILL：勾选控件使用 set_checked；文件使用 browser_upload(action="set_files")，按钮使用 click。',
       );
     if (
       element.localName === 'select' &&

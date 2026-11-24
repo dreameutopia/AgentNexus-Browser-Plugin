@@ -228,7 +228,7 @@ export interface AgentConfig {
    * 能力协商声明（影响系统提示词装配，不影响工具集与渲染层）。
    *
    * richComponents：富内容组件白名单（rich-components/registry.ts 的组件 id，
-   * 如 ['chart','stat','table','timeline','tree','insight','diagram','diff']）：
+   * 如 ['chart','stat','bars','table','timeline','tree','insight','diagram','diff','steps','cards','flow']）：
    *   - 缺省 = 默认全集（与历史行为一致）；
    *   - 声明 = 只在 <rich-output-guidelines> 分区中教模型使用这些组件
    *     （分区正文由 rich-components/rich-output-prompt.ts 维护），

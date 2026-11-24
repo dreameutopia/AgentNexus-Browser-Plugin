@@ -2103,6 +2103,8 @@
 
 .stat-card-block {
   margin: 12px 0;
+  /* 悬浮标的定位上下文 */
+  position: relative;
 }
 
 .stat-card-block-title {
@@ -2111,6 +2113,8 @@
   color: var(--ink-secondary, #787671);
   letter-spacing: 0.02em;
   margin-bottom: 6px;
+  /* 同 .component-block-title：给右上角浮标留出位置 */
+  padding-right: 68px;
 }
 
 .stat-cards {
@@ -2338,16 +2342,84 @@
   border-radius: 8px;
   background: #ffffff;
   padding: 10px 12px;
-  overflow: hidden;
+  /* 浮标骑在边框角上（.component-block-actions--float），必须允许溢出 */
+  overflow: visible;
 }
 
-/* —— 同步组件头部动作条：标签占满左侧，右上角单个「保存」按钮 —— */
+/* —— 同步组件头部动作条：右上角悬浮标（覆盖容器，不独占一行）——
+   .component-block-actions--float 是浮标形态：绝对定位到容器右上角，
+   悬停 / 聚焦时显现；.component-block-actions（无 --float）是行内形态
+   （diff 块的头部条）。 */
 
 .component-block-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   margin-bottom: 6px;
+}
+
+/* 浮标形态：骑在容器右上角（半个在容器外、半个在内，正好压住边框角）。
+   这样既不遮挡容器内的内容，也不需要给容器留出顶部空白。
+   容器需要 overflow: visible —— 浮标要能溢出到边框之外。 */
+.component-block-actions--float {
+  position: absolute;
+  top: -9px;
+  right: 6px;
+  z-index: 2;
+  margin: 0;
+  opacity: 0.5;
+  transition: opacity 0.15s ease;
+}
+
+/* 悬停容器 / 按钮自身获得焦点 → 完全显形 */
+.component-block:hover > .component-block-actions--float,
+.stat-card-block:hover > .component-block-actions--float,
+.component-items-block:hover > .component-block-actions--float,
+.component-flow-block:hover > .component-block-actions--float,
+.component-block-actions--float:focus-within {
+  opacity: 1;
+}
+
+/* 容器：浮标的定位上下文 + 允许浮标溢出到边框外 */
+.component-block,
+.stat-card-block,
+.component-items-block,
+.component-flow-block {
+  position: relative;
+}
+
+/* stat 容器：浮标同样骑在边框角上 */
+.stat-card-block {
+  overflow: visible;
+}
+
+/* 悬浮标本体：图标 + 文字的胶囊（比行内按钮更轻，带毛玻璃底） */
+.component-block-actions--float .component-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid var(--line-soft, #e4e2de);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(6px);
+  /* 双层阴影：近层描边 + 远层投影，让浮标从白底容器（flow 的节点卡）里浮出来 */
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.55), 0 2px 6px rgba(0, 0, 0, 0.12);
+  color: var(--ink-secondary, #787671);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.component-block-actions--float .component-save-btn:hover {
+  background: #ffffff;
+  color: var(--ink-primary, #292824);
+  border-color: var(--line-soft, #e4e2de);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.75), 0 3px 10px rgba(0, 0, 0, 0.16);
+}
+
+.component-block-actions--float .component-save-icon {
+  flex: none;
+  display: block;
 }
 
 .stat-card-block .component-block-actions {
@@ -2364,12 +2436,18 @@
   color: var(--ink-secondary, #787671);
   letter-spacing: 0.02em;
   margin-bottom: 8px;
+  /* 右上角浮标（.component-block-actions--float）与标题同一行：右侧留出浮标宽度，
+     标题再长也不会被压在下面（浮标宽约 56px + 8px 边距） */
+  padding-right: 68px;
 }
 
 /* —— 富表格：数值列右对齐等宽；状态单元格按关键词命中着色 —— */
 
+/* 富表格的滚动容器。外层 .component-block 为了让浮标能溢出到边框外而放开了
+   overflow，表格的圆角裁剪由这一层承担（表头有底色，溢出到圆角外会露白）。 */
 .component-table-scroll {
   overflow-x: auto;
+  border-radius: 0 0 8px 8px;
 }
 
 table.component-data-table {
@@ -2625,6 +2703,614 @@ table.component-data-table td.st-doing { color: #0969da; font-weight: 600; }
 .component-insight-block .ins-label {
   color: var(--ink-muted, #94918a);
   margin-right: 6px;
+}
+
+/* ==================== 条目组（```steps / ```cards 原生围栏）====================
+   结构契约见 rich-components/item-list.ts（行级解析 + 行内 Markdown / 全量转义的可信 HTML）：
+   .component-block.component-items-block[data-layout="plain|card"][data-tone?]
+     ├─ .component-block-actions（保存按钮；plain 布局悬停才显现，不占行高）
+     ├─ .items-lead > p（可选：首个条目之前的导语）
+     ├─ ol.items-list / ul.items-list > li.items-item(.has-gutter)[data-tone?]
+     │    ├─ .items-gutter（aria-hidden：.items-icon svg / .items-icon-fallback 圆点 / .items-num 序号）
+     │    └─ .items-body（.items-title + .items-desc[p / ul.items-points / 代码块]）
+     └─ .items-note（可选：超限留痕）
+   两种布局共用 .component-block 的外框与保存按钮；plain 用修饰属性还原成
+   无边框的正文排版。列宽 --items-gutter 由构建器按「图标槽 + 序号槽」算出
+   （整组统一），条目的标题 / 说明左缘因此对齐。 */
+
+.component-items-block .items-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 条目：有图标 / 序号时是「图标栏 + 正文」两列网格，否则单列块 */
+.component-items-block .items-item {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.component-items-block .items-item.has-gutter {
+  display: grid;
+  grid-template-columns: var(--items-gutter, 0px) minmax(0, 1fr);
+  column-gap: 10px;
+}
+
+.component-items-block .items-body {
+  min-width: 0;
+}
+
+/* —— 图标栏：图标与标题首行（14px × 1.6）垂直居中；颜色随条目色调 —— */
+
+.component-items-block .items-gutter {
+  display: flex;
+  align-items: flex-start;
+  /* 图标与序号的间距：与构建器的 NUMBER_GAP_PX 对齐 */
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink-primary, #292824);
+  user-select: none;
+}
+
+.component-items-block .items-icon {
+  flex: none;
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+}
+
+/* 认不出的图标名 → 中性圆点占位（与图标同宽同高，列宽不变） */
+.component-items-block .items-icon-fallback::before {
+  content: '';
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: 6px auto 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.component-items-block .items-num {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary, #292824);
+}
+
+/* —— 条目色调：只给图标栏着色（标题 / 说明保持正文色）—— */
+
+.component-items-block .items-item[data-tone="good"] > .items-gutter { color: #1a7f37; }
+.component-items-block .items-item[data-tone="info"] > .items-gutter { color: #0969da; }
+.component-items-block .items-item[data-tone="warn"] > .items-gutter { color: #9a6700; }
+.component-items-block .items-item[data-tone="bad"] > .items-gutter { color: #cf222e; }
+
+/* —— 标题 / 说明：与正文同字号（这是排版组件，不是数据组件）—— */
+
+.component-items-block .items-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--ink-primary, #292824);
+  overflow-wrap: anywhere;
+}
+
+/* 模型给部分标题加的 **粗体**：在 600 的标题里再重一档，保持层次 */
+.component-items-block .items-title strong {
+  font-weight: 700;
+}
+
+.component-items-block .items-desc {
+  margin-top: 3px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink-primary, #292824);
+  overflow-wrap: anywhere;
+}
+
+/* 覆盖 .message-content p / li 的外边距：条目内部的间距由这里统一控制 */
+.component-items-block .items-desc p,
+.component-items-block .items-lead p {
+  margin: 0;
+}
+
+.component-items-block .items-desc > :not(:first-child) {
+  margin-top: 6px;
+}
+
+.component-items-block .items-points {
+  margin: 0;
+  padding-left: 1.3em;
+  list-style: disc;
+}
+
+.component-items-block .items-points li {
+  margin: 2px 0;
+  padding-left: 0;
+  line-height: 1.7;
+}
+
+.component-items-block .items-points li::marker {
+  color: var(--ink-secondary, #787671);
+}
+
+/* 缩进代码的兜底形态（宿主未注入代码块构建器时；生产路径走 .code-block-wrapper） */
+.component-items-block .items-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--surface-soft, #f3f1ed);
+  overflow-x: auto;
+  font-family: 'JetBrains Mono', 'Fira Code', 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre;
+  color: var(--ink-primary, #292824);
+}
+
+.component-items-block .items-lead {
+  margin: 2px 0 12px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink-primary, #292824);
+  overflow-wrap: anywhere;
+}
+
+.component-items-block .items-lead p + p {
+  margin-top: 6px;
+}
+
+.component-items-block .items-note {
+  margin-top: 8px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-muted, #94918a);
+}
+
+/* —— plain（steps）：无边框的正文排版；保存按钮悬停才显现，平时不占行高 —— */
+
+.component-items-block[data-layout="plain"] {
+  position: relative;
+  border-color: transparent;
+  background: transparent;
+  padding: 0;
+  overflow: visible;
+}
+
+.component-items-block[data-layout="plain"] .items-item + .items-item {
+  margin-top: 14px;
+}
+
+/* plain 布局没有边框与底色：浮标不骑在「边框角」上（那儿什么都没有），
+   改为落在首行右端上方的留白里，位置与其它布局一致。 */
+.component-items-block[data-layout="plain"] > .component-block-actions--float {
+  top: -9px;
+  right: 0;
+}
+
+/* —— card（cards）：卡片容器，条目之间用分隔线隔开 —— */
+
+.component-items-block[data-layout="card"] {
+  padding: 4px 14px 6px;
+}
+
+.component-items-block[data-layout="card"] .items-item {
+  padding: 12px 0;
+}
+
+.component-items-block[data-layout="card"] .items-item + .items-item {
+  border-top: 1px solid var(--line-soft, #e4e2de);
+}
+
+/* —— 整组色调（围栏参数 tone=…，显式声明且非中性）：容器随之着色，形成提示卡 —— */
+
+.component-items-block[data-layout="card"][data-tone="good"] {
+  border-color: rgba(26, 127, 55, 0.32);
+  background: #f5faf6;
+}
+
+.component-items-block[data-layout="card"][data-tone="info"] {
+  border-color: rgba(9, 105, 218, 0.3);
+  background: #f4f8fd;
+}
+
+.component-items-block[data-layout="card"][data-tone="warn"] {
+  border-color: rgba(154, 103, 0, 0.35);
+  background: #fdfaef;
+}
+
+.component-items-block[data-layout="card"][data-tone="bad"] {
+  border-color: rgba(207, 34, 46, 0.3);
+  background: #fdf5f5;
+}
+
+.component-items-block[data-layout="plain"][data-tone] {
+  padding-left: 12px;
+  border-left-width: 3px;
+  border-left-style: solid;
+}
+
+.component-items-block[data-layout="plain"][data-tone="good"] { border-left-color: #1a7f37; }
+.component-items-block[data-layout="plain"][data-tone="info"] { border-left-color: #0969da; }
+.component-items-block[data-layout="plain"][data-tone="warn"] { border-left-color: #9a6700; }
+.component-items-block[data-layout="plain"][data-tone="bad"] { border-left-color: #cf222e; }
+
+/* ==================== 指标条（信封 bars：每行 = 指标 + 数值 + 右侧结论）====================
+   结构契约见 rich-components/component-blocks.ts（buildBarsBlock）：
+   .component-block.component-bars-block > .bar-list > .bar-row[data-tone]
+     ├─ .bar-head（.bar-label 左 + .bar-note 右）
+     └─ .bar-track（role=progressbar）> .bar-fill（宽度 = 数值 / 满格，宿主计算）
+   条色由 data-tone 决定（默认 info 蓝；good 绿 / warn 黄 / bad 红 / neutral 灰）。 */
+
+.component-bars-block .bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.component-bars-block .bar-row {
+  --bar-color: #7b96c4;
+}
+
+.component-bars-block .bar-row[data-tone="good"] { --bar-color: #5aa37a; }
+.component-bars-block .bar-row[data-tone="warn"] { --bar-color: #d2a03f; }
+.component-bars-block .bar-row[data-tone="bad"] { --bar-color: #d56b6b; }
+.component-bars-block .bar-row[data-tone="neutral"] { --bar-color: #aaa59f; }
+
+.component-bars-block .bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 5px;
+}
+
+.component-bars-block .bar-label {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--ink-primary, #292824);
+}
+
+.component-bars-block .bar-note {
+  flex: none;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-secondary, #787671);
+  text-align: right;
+}
+
+.component-bars-block .bar-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line-soft, #e4e2de);
+  overflow: hidden;
+}
+
+.component-bars-block .bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--bar-color);
+}
+
+/* 数值解析不出的行：只留轨道，不画填充（不编造比例） */
+.component-bars-block .bar-row-empty .bar-fill {
+  display: none;
+}
+
+/* ==================== 卡片式流程 / 分层图（```flow 原生围栏）====================
+   结构契约见 rich-components/flow-diagram.ts（行级解析 + 行内 Markdown 的可信 HTML）：
+   .component-block.component-flow-block > .flow-canvas
+     ├─ .flow-row[data-cols]（grid：列数 = 该层节点数）> .flow-node[data-variant][data-tone?]
+     │    ├─ .flow-node-icon（svg，颜色随 .tone-*）
+     │    ├─ .flow-node-title / .flow-node-desc
+     │    └─ .flow-node-content（.flow-line[data-cells] > .flow-cell）或 .flow-tiles > .flow-tile
+     ├─ .flow-link（层间连接）：.flow-link-label? + .flow-link-row[data-cols] > .flow-arrow
+     │    或 .flow-tree[data-cols]（一对多分叉线：stem / bar / drop）
+     └─ .flow-notes > p（图注）
+   列数一律走 data-cols 的静态规则（1~6），不写内联样式；节点、箭头、分叉线
+   用同一套列模板，所以箭头正好落在每个节点的中线上。 */
+
+/* container-type：让下面的 @container 能按「组件自身的宽度」而不是窗口宽度判断 */
+.component-flow-block {
+  container-type: inline-size;
+  padding: 14px;
+  background: var(--surface-canvas, #faf9f7);
+  /* 悬浮标的定位上下文 */
+  position: relative;
+}
+
+.component-flow-block .flow-canvas {
+  display: flex;
+  flex-direction: column;
+}
+
+.component-flow-block .flow-row,
+.component-flow-block .flow-link-row,
+.component-flow-block .flow-tree {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.component-flow-block [data-cols="1"] { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+.component-flow-block [data-cols="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.component-flow-block [data-cols="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.component-flow-block [data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.component-flow-block [data-cols="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.component-flow-block [data-cols="6"] { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+
+/* —— 节点：居中卡片 —— */
+
+.component-flow-block .flow-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line-soft, #e4e2de);
+  border-radius: 8px;
+  background: #ffffff;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* [plain]：无边框的纯文字节点 */
+.component-flow-block .flow-node-plain {
+  padding: 4px 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+/* 节点底色：色调被显式指定时才染（data-tone 只可能是受控枚举） */
+.component-flow-block .flow-node[data-tone="good"] { border-color: rgba(26, 127, 55, 0.28); background: #eef7f1; }
+.component-flow-block .flow-node[data-tone="info"] { border-color: rgba(9, 105, 218, 0.24); background: #eef4fc; }
+.component-flow-block .flow-node[data-tone="warn"] { border-color: rgba(154, 103, 0, 0.32); background: #fdf6e3; }
+.component-flow-block .flow-node[data-tone="bad"] { border-color: rgba(207, 34, 46, 0.26); background: #fcedee; }
+.component-flow-block .flow-node[data-tone="neutral"] { border-color: rgba(0, 0, 0, 0.08); background: #f1f0ed; }
+
+/* 纯文字节点没有底色可染：色调落在标题文字上 */
+.component-flow-block .flow-node-plain[data-tone="good"] .flow-node-title { color: #1a7f37; }
+.component-flow-block .flow-node-plain[data-tone="info"] .flow-node-title { color: #0969da; }
+.component-flow-block .flow-node-plain[data-tone="warn"] .flow-node-title { color: #9a6700; }
+.component-flow-block .flow-node-plain[data-tone="bad"] .flow-node-title { color: #cf222e; }
+
+.component-flow-block .flow-node-icon,
+.component-flow-block .flow-cell-icon,
+.component-flow-block .flow-tile-icon {
+  display: block;
+  flex: none;
+  line-height: 0;
+  color: var(--ink-primary, #292824);
+}
+
+/* 色调 → 图标颜色（类名只来自受控枚举） */
+.component-flow-block .tone-good { color: #1a7f37; }
+.component-flow-block .tone-info { color: #0969da; }
+.component-flow-block .tone-warn { color: #9a6700; }
+.component-flow-block .tone-bad { color: #cf222e; }
+
+.component-flow-block .flow-node-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink-primary, #292824);
+}
+
+.component-flow-block .flow-node-desc {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary, #787671);
+}
+
+/* 窄容器（侧边栏拖到最窄时，块自身 < 340px）：三列以上的节点收紧内边距与字号。
+   否则每列只剩七十来像素，overflow-wrap 会把「Windows」「macFUSE」从单词中间折断。
+   选择器比基类多一层属性选择器，特异性足以覆盖上面的节点规则。 */
+@container (max-width: 340px) {
+  .flow-row[data-cols="3"] .flow-node,
+  .flow-row[data-cols="4"] .flow-node,
+  .flow-row[data-cols="5"] .flow-node,
+  .flow-row[data-cols="6"] .flow-node {
+    padding: 10px 6px;
+  }
+
+  .flow-row[data-cols="3"] .flow-node-title,
+  .flow-row[data-cols="4"] .flow-node-title,
+  .flow-row[data-cols="5"] .flow-node-title,
+  .flow-row[data-cols="6"] .flow-node-title {
+    font-size: 13px;
+  }
+
+  .flow-row[data-cols="3"] .flow-node-desc,
+  .flow-row[data-cols="4"] .flow-node-desc,
+  .flow-row[data-cols="5"] .flow-node-desc,
+  .flow-row[data-cols="6"] .flow-node-desc {
+    font-size: 12px;
+  }
+
+  .flow-row[data-cols="3"] .flow-node-content,
+  .flow-row[data-cols="4"] .flow-node-content,
+  .flow-row[data-cols="5"] .flow-node-content,
+  .flow-row[data-cols="6"] .flow-node-content {
+    font-size: 12px;
+  }
+}
+
+.component-flow-block .flow-node-content {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-primary, #292824);
+}
+
+.component-flow-block .flow-line {
+  text-align: center;
+}
+
+/* 两格行：对齐成两列，上下各行共用同一套列线 */
+.component-flow-block .flow-line[data-cells="2"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: baseline;
+  column-gap: 8px;
+}
+
+.component-flow-block .flow-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 小方块：全是「[图标] 短标签」的内容行自动排成一行。用 flex 而不是等分网格：
+   6 个方块在 340px 左右的正文宽度里也能排满一行；更窄时换行后整体居中，
+   不会出现「5 + 1」那种像掉了一个的孤儿行 */
+.component-flow-block .flow-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.component-flow-block .flow-tile {
+  display: flex;
+  flex: 1 1 46px;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  /* 上限 = 一行放 4 个时的宽度：换行后末行的方块不会因为平分整行而被拉得
+     比上一行宽一倍（6 个在窄容器里排成 4 + 2 时两行宽度接近） */
+  max-width: calc((100% - 18px) / 4);
+  min-width: 46px;
+  padding: 8px 4px;
+  border: 1px solid var(--line-soft, #e4e2de);
+  border-radius: 6px;
+  background: #ffffff;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-primary, #292824);
+}
+
+.component-flow-block .flow-tile-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* —— 层间连接 —— */
+
+.component-flow-block .flow-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0;
+}
+
+.component-flow-block .flow-link-label {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-secondary, #787671);
+  text-align: center;
+  margin-bottom: 2px;
+}
+
+.component-flow-block .flow-link-row {
+  align-items: center;
+  justify-items: center;
+  padding: 2px 0;
+}
+
+.component-flow-block .flow-arrow {
+  display: block;
+  color: #8b8983;
+}
+
+/* 单列 + 文字：↓ 文字 ↓ 同行 */
+.component-flow-block .flow-link-single {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.component-flow-block .flow-link-single .flow-link-label {
+  margin-bottom: 0;
+}
+
+/* 一对多分叉线：竖干（上半）+ 横梁（跨首末两列中线）+ 每列一条下垂线（下半） */
+.component-flow-block .flow-tree {
+  position: relative;
+  height: 34px;
+}
+
+.component-flow-block .flow-tree-stem,
+.component-flow-block .flow-tree-drop,
+.component-flow-block .flow-tree-bar {
+  background: #a3a19b;
+}
+
+.component-flow-block .flow-tree-stem {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 17px;
+  margin-left: -1px;
+}
+
+.component-flow-block .flow-tree-drop {
+  align-self: end;
+  justify-self: center;
+  width: 2px;
+  height: 17px;
+}
+
+/* 横梁端点 = 首列 / 末列的中线：列间有 10px 间距，须按「去掉间距后的列宽」算，
+   直接按容器宽度等分会比两端下垂线各多出 (间距 / 2) */
+.component-flow-block .flow-tree-bar {
+  position: absolute;
+  top: 16px;
+  left: calc((100% - 20px) / 6);
+  right: calc((100% - 20px) / 6);
+  height: 2px;
+}
+
+.component-flow-block .flow-tree[data-cols="4"] .flow-tree-bar { left: calc((100% - 30px) / 8); right: calc((100% - 30px) / 8); }
+.component-flow-block .flow-tree[data-cols="5"] .flow-tree-bar { left: calc((100% - 40px) / 10); right: calc((100% - 40px) / 10); }
+.component-flow-block .flow-tree[data-cols="6"] .flow-tree-bar { left: calc((100% - 50px) / 12); right: calc((100% - 50px) / 12); }
+
+/* —— 图注 —— */
+
+.component-flow-block .flow-notes {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.035);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink-secondary, #787671);
+}
+
+.component-flow-block .flow-notes p {
+  margin: 0;
+}
+
+.component-flow-block .flow-notes p + p {
+  margin-top: 4px;
 }
 
 /* ==================== diff 块（```diff 原生围栏）====================

@@ -190,11 +190,49 @@ for (const raw of [
   { action: "read_scroll", screenshotId: "s", direction: "down", percent: 50 },
   { action: "read", screenshotId: "s", point: { x: 0, y: 0, z: 1 } },
   { action: "read", point: { x: 0, y: 0 } },
+  // 坐标被序列化成 JSON 字符串且无法解析成同形对象 → 类型错误
+  { action: "click", screenshotId: "s", point: "not-json" },
+  { action: "input", screenshotId: "s", point: "59,118", text: "x" },
 ]) {
   const result = await gui.execute(raw);
   assert.equal(result.success, false, JSON.stringify(raw));
   assert.equal(result.data!.diagnostic.code, "INVALID_ARGUMENT");
   assert.equal(result.data!.diagnostic.retryAutomatically, false);
+}
+// 坐标容错：JSON 字符串形式的 point 归一化成对象后照常执行（弱函数调用模型的高频错法）。
+{
+  const coerced = validateVisionGuiArgs({
+    action: "click",
+    screenshotId: "s",
+    point: '{"x":59,"y":118}',
+  });
+  assert.deepEqual((coerced.parameters as any).point, { x: 59, y: 118 });
+  const drag = validateVisionGuiArgs({
+    action: "drag",
+    screenshotId: "s",
+    from: '{"x":1,"y":2}',
+    to: '{"x":3,"y":4}',
+  });
+  assert.deepEqual((drag.parameters as any).from, { x: 1, y: 2 });
+  assert.deepEqual((drag.parameters as any).to, { x: 3, y: 4 });
+}
+// 参数错误必须「只看 error 一行就能自我纠正」：内联允许字段、期望形态、
+// 实际收到的类型与值、一句话修法；恢复建议指向改参数而不是重新截图
+// （旧文案让模型在坏参数上反复换新截图重试，实测三次全部原地失败）。
+{
+  const failed = await gui.execute({
+    action: "click",
+    screenshotId: "s",
+    point: "not-json",
+  });
+  assert.equal(failed.success, false);
+  const message = String(failed.error);
+  assert.match(message, /point must be object/);
+  assert.match(message, /received: string/);
+  assert.match(message, /allowed fields:/);
+  assert.match(message, /Fix:/);
+  assert.doesNotMatch(message, /Capture a fresh screenshot/);
+  assert.doesNotMatch(String(failed.data!.diagnostic.recovery), /fresh screenshot/i);
 }
 const immutable = {
   action: "drag",

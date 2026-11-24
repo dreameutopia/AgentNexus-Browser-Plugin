@@ -17,6 +17,7 @@ import { NOTE_TOOL_ID } from '@/tools/note/note-prompt';
 import { FILE_UTIL_TOOL_ID } from '@/tools/file-util/file-util-prompt';
 import { VISION_GUI_TOOL_ID } from '@/tools/vision/gui-contract';
 import { BROWSER_INPUT_TOOL_ID } from '@/tools/browser/input-contract';
+import { BROWSER_UPLOAD_TOOL_ID } from '@/tools/browser/upload-contract';
 
 /** 场景类型 */
 export type ToolScenario =
@@ -73,6 +74,11 @@ export const CORE_SESSION_TOOL_IDS: readonly string[] = [
   // 浏览器任务的终局动作，工具面缺了它，模型只能拿页面脚本硬造（实测
   // 会挂在不可观察的浏览器权限气泡上，见 tools/browser/clipboard-protocol.ts）。
   BROWSER_INPUT_TOOL_ID,
+  // 网页文件上传：与输入/剪贴板同级的终局动作——用户交给工作区的文件装进
+  // 网页（简历投递/附件上传/报告提交）没有替代通路；scan 盘点是纯观察，
+  // set_files 属数据出境（动作级 confirm 审批不缺席），故整体默认在场。
+  // 不进 PLUGIN_SAFE / PUBLIC_HOST_TOOLS / 场景预设：与 browser_input 同边界。
+  BROWSER_UPLOAD_TOOL_ID,
 ];
 
 /**

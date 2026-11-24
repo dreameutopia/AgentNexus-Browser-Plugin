@@ -205,22 +205,41 @@ export async function trustedClickGeometryPayload(
   let offsetX = 0;
   let offsetY = 0;
   let framesDeep = 0;
+  let reachedTop = true;
   try {
     let win: Window | null = window as Window;
     let guard = 0;
     while (guard++ < 16) {
       const frameElement = (win as any).frameElement as HTMLElement | null;
-      if (!frameElement || !frameElement.getBoundingClientRect) break;
+      // frameElement 为 null 有两种可能：已经是顶层，或父 frame 跨源（浏览器对跨源
+      // 访问返回 null 而不是抛错）。后者意味着 offset 只累加了一部分——按残缺
+      // 偏移派发会把点击打到顶层页面的无关位置上，比直接报错危险得多。
+      if (!frameElement || !frameElement.getBoundingClientRect) {
+        reachedTop = win === (window.top as Window | null);
+        break;
+      }
       const frameRect = frameElement.getBoundingClientRect();
       offsetX += frameRect.left;
       offsetY += frameRect.top;
       framesDeep++;
       const parentWin = frameElement.ownerDocument?.defaultView;
-      if (!parentWin || parentWin === win) break;
+      if (!parentWin || parentWin === win) {
+        reachedTop = win === (window.top as Window | null);
+        break;
+      }
       win = parentWin;
     }
+    if (guard > 16) reachedTop = false;
   } catch {
-    /* 偏移计算失败时退化为 0（顶层 frame 场景） */
+    /* 偏移计算失败：按「无法确认到达顶层」处理，交由下方统一拒绝 */
+    reachedTop = false;
+  }
+  if (!reachedTop) {
+    return {
+      error:
+        'FRAME_OFFSET_UNAVAILABLE：目标位于跨源或过深嵌套的 frame 内，无法换算顶层视口坐标，未派发可信点击。' +
+        '请改用合成点击，或把目标切换到同源 frame / 顶层页面的元素。',
+    };
   }
 
   // 顶层视口内的最终校验：坐标必须落在顶层视口里，否则 CDP 会把点击派发到

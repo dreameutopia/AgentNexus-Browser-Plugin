@@ -21,10 +21,14 @@ export const pointSchema = {
     },
   },
   required: ["x", "y"],
+  description:
+    "Point in FULL uncropped screenshot coordinates. Send it as a JSON object {\"x\":<number>,\"y\":<number>} — never as a JSON-encoded string.",
 };
 export const regionSchema = {
   type: "object",
   additionalProperties: false,
+  description:
+    "Rect in FULL uncropped screenshot coordinates. Send it as a JSON object {\"x\":…,\"y\":…,\"width\":…,\"height\":…} — never as a JSON-encoded string.",
   properties: {
     ...pointSchema.properties,
     width: {

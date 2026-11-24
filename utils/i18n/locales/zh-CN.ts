@@ -327,6 +327,8 @@ const zhCN = {
       chartRenderFailed: '图表渲染失败，已切换为源码显示',
       componentDiffLabel: '代码变更',
       componentSourceLabel: '来源：',
+      componentItemsMore: '还有 {count} 条未显示',
+      componentItemsTruncated: '内容过长，已截断显示',
       saveImageLabel: '保存',
       saveImageDoneLabel: '已保存',
       tableLabel: '表格',
@@ -544,7 +546,7 @@ const zhCN = {
       hide: '隐藏',
       modelName: '模型名称',
       // 协议级输入框提示（配合驱动注册表 driver-registry 的 url/model 示例使用）
-      urlPlaceholderOpenai: 'OpenAI 兼容 API 地址（自动拼接 /chat/completions）',
+      urlPlaceholderOpenai: 'OpenAI Chat Completions 地址（自动拼接 /chat/completions）',
       urlPlaceholderOllama: 'Ollama 服务地址（自动拼接 /api/chat）',
       urlPlaceholderGemini: 'Gemini API 地址（自动拼接 /models）',
       urlPlaceholderClaude: 'Claude API 地址（自动拼接 /messages）',

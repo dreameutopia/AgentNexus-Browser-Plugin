@@ -87,6 +87,25 @@ assert.equal(
   false, '普通操作不触发审批',
 );
 
+// browser_upload：requiresConfirmActions 只把 confirm 的适用面收窄到 set_files；
+// 总开关 requiresConfirm 缺了整条审批就是死的（scan 永不拦，哪怕是 confirm=true）
+const uploadScan = classify('browser_upload', { action: 'scan', confirm: true });
+assert.equal(uploadScan.required, false, 'scan 是纯盘点：永远不过人审门');
+const uploadSensitive = classify('browser_upload', {
+  action: 'set_files', elementId: 'anx:1:a:1', paths: ['inputs/身份证.jpg'], description: '上传简历附件', confirm: true,
+});
+assert.equal(uploadSensitive.required, true, 'set_files + confirm=true 必须过人审门（把文件交给网站 = 数据出境）');
+assert.equal(uploadSensitive.reason, 'confirm');
+const uploadImplicit = classify('browser_upload', {
+  action: 'set_files', elementId: 'anx:1:a:1', paths: ['inputs/id.jpg'], description: '上传身份证照片到实名认证页面',
+});
+assert.equal(uploadImplicit.required, true, '模型漏传 confirm 时，敏感意图兜底拦截');
+assert.equal(uploadImplicit.detail, 'description');
+const uploadPlain = classify('browser_upload', {
+  action: 'set_files', elementId: 'anx:1:a:1', paths: ['outputs/report.xlsx'], description: '把报表上传到网盘备份',
+});
+assert.equal(uploadPlain.required, false, '任务要求的普通文件上传不因「上传」字样被拦');
+
 // ── ④ 未注册工具：不审批、原因未知 ────────────────────────────────────────
 assert.deepEqual(classify('no_such_tool', { action: 'run' }), { required: false, reason: 'unknown' });
 
@@ -98,6 +117,9 @@ const samples: Array<[string, unknown]> = [
   ['note_tool', { action: 'list' }],
   ['browser_interact', { action: 'click', description: '确认支付订单' }],
   ['browser_interact', { action: 'click', description: '点击搜索按钮' }],
+  ['browser_upload', { action: 'scan', confirm: true }],
+  ['browser_upload', { action: 'set_files', elementId: 'anx:1:a:1', paths: ['inputs/a.pdf'], description: '上传附件', confirm: true }],
+  ['browser_upload', { action: 'set_files', elementId: 'anx:1:a:1', paths: ['outputs/a.pdf'], description: '上传报表' }],
   ['js_run', { action: 'run', path: 'scripts/x.js', confirm: true }],
   ['js_run', { action: 'edit', path: 'scripts/x.js', content: '普通文本' }],
   ['no_such_tool', {}],

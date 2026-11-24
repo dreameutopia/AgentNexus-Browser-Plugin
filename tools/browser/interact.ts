@@ -9,8 +9,6 @@ import {
   type SemanticActionOptions,
 } from './dom-action-payload';
 import { textTargetPayload, focusedTextPayload, dedupeFocusEntries } from './text-target-payload';
-import { setFileInputPayload } from './set-file-input-payload';
-import { readWorkspaceFileBytes } from '@/utils/python-workspace/workspace-files';
 import {
   boundedText,
   exclusiveText,
@@ -27,7 +25,11 @@ import {
   describeFrameResolutionFailure,
 } from './frame-resolution';
 import { cdpSession } from './cdp-session';
-import { trustedClickGeometryPayload } from './trusted-click-geometry';
+import {
+  collectTrustedClickGeometry,
+  describeTrustedClickRefusal,
+  dispatchTrustedClick,
+} from './trusted-click';
 import {
   CONFIRM_GUIDANCE,
   CONFIRM_PARAMETER_DESCRIPTION,
@@ -44,8 +46,7 @@ interface Params extends SemanticActionOptions {
     | 'set_checked'
     | 'set_expanded'
     | 'set_selected'
-    | 'select'
-    | 'set_files';
+    | 'select';
   elementId?: string;
   frameId?: number;
   value?: string;
@@ -55,8 +56,6 @@ interface Params extends SemanticActionOptions {
   clear?: boolean;
   description?: string;
   confirm?: boolean;
-  /** 仅 set_files：工作区相对路径清单（inputs/、content/、results/ 下的文件） */
-  paths?: string[];
   /**
    * 用 CDP 派发**可信**鼠标事件（isTrusted=true）而非合成 DOM 事件。
    *
@@ -78,67 +77,16 @@ const fields: Record<Params['action'], string[]> = {
   set_expanded: ['expanded'],
   set_selected: ['selected'],
   select: ['values'],
-  set_files: ['paths'],
 };
-
-/** set_files 的扩展名 → MIME（未收录一律 octet-stream；浏览器对多数场景不敏感） */
-const WORKSPACE_MIME_BY_EXT: Record<string, string> = {
-  pdf: 'application/pdf',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-  zip: 'application/zip',
-  txt: 'text/plain',
-  md: 'text/markdown',
-  csv: 'text/csv',
-  json: 'application/json',
-  html: 'text/html',
-  doc: 'application/msword',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  xls: 'application/vnd.ms-excel',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  ppt: 'application/vnd.ms-powerpoint',
-  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-};
-function mimeOfWorkspaceFile(name: string): string {
-  const ext = (name.split('.').pop() || '').toLowerCase();
-  return WORKSPACE_MIME_BY_EXT[ext] || 'application/octet-stream';
-}
-
-/**
- * 字节 → base64 分块（每块 ≤ ~600K 字符，注入参数不撑爆）。
- * 除最后一块外按 3 字节对齐切片——各块独立 btoa 后拼接仍是合法 base64
- * （只有末块允许出现 padding）。
- */
-function base64ChunksOf(bytes: Uint8Array, maxBytesPerChunk = 450_000): string[] {
-  const aligned = Math.floor(maxBytesPerChunk / 3) * 3;
-  const chunks: string[] = [];
-  const encode = (slice: Uint8Array): string => {
-    let binary = '';
-    const BATCH = 0x8000;
-    for (let i = 0; i < slice.length; i += BATCH)
-      binary += String.fromCharCode.apply(
-        null,
-        Array.from(slice.subarray(i, i + BATCH)),
-      );
-    return btoa(binary);
-  };
-  for (let offset = 0; offset < bytes.length; offset += aligned)
-    chunks.push(encode(bytes.subarray(offset, Math.min(offset + aligned, bytes.length))));
-  return chunks.length ? chunks : [''];
-}
 
 export class BrowserInteractTool extends BaseBrowserTool {
   name = 'browser_interact';
   metadata: ToolMetadata = {
     name: this.name,
     description:
-      '纯文本节点交互：点击、填充、状态设置、原生按键与输入、聚焦、容器滚动、工作区文件上传（set_files）',
+      '纯文本节点交互：点击、填充、状态设置、原生按键与输入、聚焦、容器滚动',
     category: 'browser',
-    version: '6.1.0',
+    version: '6.2.0',
     requiresConfirm: true,
   };
   openaiSchema: OpenAITool = {
@@ -147,7 +95,7 @@ export class BrowserInteractTool extends BaseBrowserTool {
       name: this.name,
       description:
         '<interact>\n' +
-        '  <capability>操作 browser_observe 返回的引用：点击、填充、状态设置（勾选/展开/选中）、聚焦、原生按键与输入、容器滚动、工作区文件上传。</capability>\n' +
+        '  <capability>操作 browser_observe 返回的引用：点击、填充、状态设置（勾选/展开/选中）、聚焦、原生按键与输入、容器滚动。</capability>\n' +
         '  <actions>\n' +
         '    <action name="click">DOM 点击。</action>\n' +
         '    <action name="fill">填充 input/textarea/单选 select；不处理 checkbox/radio/file 或多选 select。</action>\n' +
@@ -155,7 +103,6 @@ export class BrowserInteractTool extends BaseBrowserTool {
         '    <action name="set_expanded">按布尔目标状态幂等展开/收起。</action>\n' +
         '    <action name="set_selected">设置 option/tab/treeitem 等的选中状态。</action>\n' +
         '    <action name="select">原生 select 按 value 优先、唯一文字兜底替换选中集合，多选可传 [] 清空；自定义列表每次仅一项，限定 aria-controls/owns 关联或列表内部已渲染选项，不猜全页同名项；自定义多选对 option 分别 set_selected/set_checked。</action>\n' +
-        '    <action name="set_files">把工作区文件装载进 file input（paths 传工作区相对路径，如 inputs/简历.pdf；隐藏的 file input 也支持，目标可是其直接引用或包含它的包装元素）。字节从会话工作区读出后注入页面并回读 input.files 校验。把文件内容交给网页=向该站点传输数据：文件含个人隐私（简历/证件等）或目标站点可疑时，按下方 confirm 审批规则请求用户放行。</action>\n' +
         '    <action name="focus">聚焦。</action>\n' +
         '    <action name="keys">一个浏览器原生组合键（如 ["Mod","a"] 全选、["F2"] 编辑、["Escape"] 取消）。**省略 elementId 时派发给当前焦点**（焦点在 body/浮层关闭这类场景用它，不需要先找到焦点元素）。Mod 在 Windows/Linux 映射 Control、在 macOS 映射 Meta。大写字母不隐含 Shift，需要时显式传 Shift；标点按 US 键位，Unicode 用 type。后台窗口（窗口不在前台）同样可派发。</action>\n' +
         '    <action name="type">向已聚焦编辑器插入文本；仅限已聚焦编辑器，不自动进入表格编辑模式。clear=true 先全选退格清空当前编辑器，不能假定它能把 TSV 粘贴为二维单元格。</action>\n' +
@@ -252,17 +199,6 @@ export class BrowserInteractTool extends BaseBrowserTool {
               '合成事件会被 React/Vue 受控组件回滚（勾选/展开点了没反应）——' +
               '合成点击无效且元素可见可点时改用 trusted=true。',
           },
-          paths: {
-            type: 'array',
-            minItems: 1,
-            maxItems: 5,
-            uniqueItems: true,
-            items: { type: 'string', minLength: 1, maxLength: 300 },
-            description:
-              '仅 set_files：工作区相对路径（如 inputs/简历.pdf、content/x.png、results/chart.xlsx），1-5 个。' +
-              '文件从会话工作区读出后注入目标 file input；单次传输合计上限 8MB。' +
-              '注意：这会把文件内容交给该网页——传输个人隐私文件或目标站点可疑时，按 confirm 审批规则请求用户放行。',
-          },
         },
         required: ['action', 'description'],
         anyOf: Object.keys(fields).map((action) => ({
@@ -286,9 +222,7 @@ export class BrowserInteractTool extends BaseBrowserTool {
                       ? ['expanded']
                       : action === 'set_selected'
                         ? ['selected']
-                        : action === 'set_files'
-                          ? ['paths']
-                          : []),
+                        : []),
           ],
         })),
       },
@@ -378,19 +312,6 @@ export class BrowserInteractTool extends BaseBrowserTool {
             throw new Error('滚动量必须是绝对值不超过10000的有限数值');
         if (!(input.deltaX || input.deltaY))
           throw new Error('scroll 至少有一个非零滚动量');
-      }
-      if (input.action === 'set_files') {
-        if (
-          !Array.isArray(input.paths) ||
-          !input.paths.length ||
-          input.paths.length > 5 ||
-          input.paths.some(
-            (path) => typeof path !== 'string' || !path.trim() || path.length > 300,
-          )
-        )
-          throw new Error(
-            'paths 必须是 1-5 个非空的工作区相对路径字符串（如 inputs/简历.pdf）',
-          );
       }
       const ax =
         typeof input.elementId === 'string' &&
@@ -552,10 +473,6 @@ export class BrowserInteractTool extends BaseBrowserTool {
             };
             if (p.action === 'scroll')
               return this.createSuccessResponse(await dom('scroll'));
-            // 文件装载：独立通道（工作区字节 → 分块注入 → input.files 回读），
-            // 不走可见性/遮挡闸门——隐藏 file input 是该控件族的正确形态
-            if (p.action === 'set_files')
-              return await this.executeSetFiles(p, tab, check, context);
             /**
              * 可信点击（trusted=true）：用 CDP Input.dispatchMouseEvent 派发
              * **真实可信**的鼠标事件（isTrusted=true）。
@@ -572,34 +489,21 @@ export class BrowserInteractTool extends BaseBrowserTool {
               await check();
               // 注意：dispatched 置位在坐标采集**之后**——采集失败（失效/遮挡/视口外）
               // 时点击从未派发，错误必须说「未派发」而不是「可能部分生效」。
-              const geometry = await this.collectTrustedGeometry(
+              const geometry = await collectTrustedClickGeometry(
                 tab.id,
                 p.frameId!,
                 p.elementId!,
                 context,
               );
               if ('error' in geometry) throw new Error(geometry.error);
-              if (!geometry.visible)
-                throw new Error(
-                  'NOT_RENDERED：目标不可见（隐藏或零面积），无法派发可信点击。' +
-                    '若目标是自定义控件的可见表面，请对可见表面（label/包装器）使用 trusted 点击。',
-                );
-              if (!geometry.inViewport)
-                throw new Error(
-                  'OFFSCREEN：目标不在视口内，无法派发可信点击。' +
-                    '请先用 browser_interact(action="scroll") 把它滚入视口，或改用合成点击。',
-                );
-              if (!geometry.hitTarget)
-                throw new Error(
-                  `OBSCURED：目标的可点位置被其它元素遮挡（命中 ${geometry.hitDescription}）。` +
-                    '请先关闭遮挡物，或改用合成点击。',
-                );
+              const refusal = describeTrustedClickRefusal(geometry);
+              if (refusal) throw new Error(refusal);
               if (beforeTrustedClick) {
                 await beforeTrustedClick(tab, signal);
                 await check();
               }
               dispatched = true;
-              await this.dispatchTrustedClick(
+              await dispatchTrustedClick(
                 tab.id,
                 geometry.topLevel.x,
                 geometry.topLevel.y,
@@ -847,104 +751,9 @@ export class BrowserInteractTool extends BaseBrowserTool {
       };
     }
   }
-  /**
-   * 采集可信点击所需的几何信息（元素视口坐标 + frame 偏移 + 命中检查）。
-   *
-   * 必须在**目标 frame 内**注入：getBoundingClientRect() 返回的是 frame 局部
-   * 坐标，直接拿去派发会点到错误位置（多层 iframe 会累积偏差）。
-   */
-  private async collectTrustedGeometry(
-    tabId: number,
-    frameId: number,
-    elementId: string,
-    context?: ToolExecutionContext,
-  ): Promise<
-    | {
-        local: { x: number; y: number };
-        rect: { x: number; y: number; width: number; height: number };
-        frameOffset: { x: number; y: number };
-        framesDeep: number;
-        hitTarget: boolean;
-        hitDescription: string;
-        inViewport: boolean;
-        visible: boolean;
-        topLevel: { x: number; y: number };
-      }
-    | { error: string }
-  > {
-    const results = await boundedText(
-      executeScriptBounded({
-        target: { tabId, frameIds: [frameId] },
-        world: 'ISOLATED',
-        func: trustedClickGeometryPayload,
-        args: [elementId],
-      }, undefined, undefined, context),
-      '采集点击坐标',
-    );
-    const payload = results[0]?.result as
-      | {
-          local: { x: number; y: number };
-          rect: { x: number; y: number; width: number; height: number };
-          frameOffset: { x: number; y: number };
-          framesDeep: number;
-          hitTarget: boolean;
-          hitDescription: string;
-          inViewport: boolean;
-          visible: boolean;
-          topLevel: { x: number; y: number };
-        }
-      | { error: string }
-      | undefined;
-    if (!payload) return { error: 'INJECTION_NO_RESULT：目标 frame 未返回几何信息' };
-    if ('error' in payload) return payload;
-    return payload;
-  }
 
-  /**
-   * 派发可信鼠标点击（CDP Input.dispatchMouseEvent）。
-   *
-   * 事件序列与真实鼠标一致：move → press → release。CDP 注入的事件在页面侧
-   * isTrusted=true，React/Vue 的受控状态因此会正常响应。
-   */
-  private async dispatchTrustedClick(
-    tabId: number,
-    x: number,
-    y: number,
-    context?: ToolExecutionContext,
-  ): Promise<void> {
-    await boundedText(cdpSession.attach(tabId, context), '附加调试会话');
-    const epoch = cdpSession.getEpoch(tabId);
-    const send = async (type: string, extra: Record<string, unknown>) => {
-      await textCommand(
-        tabId,
-        'Input.dispatchMouseEvent',
-        { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra },
-        undefined,
-        context,
-      );
-    };
-    // 先移动到目标（部分框架在 hover 时才渲染出可点表面）
-    await textCommand(
-      tabId,
-      'Input.dispatchMouseEvent',
-      { type: 'mouseMoved', x, y, button: 'none', buttons: 0, clickCount: 0 },
-      undefined,
-      context,
-    );
-    if (cdpSession.getEpoch(tabId) !== epoch)
-      throw new Error('STALE_SESSION：调试会话变化');
-    // press/release 必须配对：按下后任何异常都必须释放，否则页面会留下
-    // 「鼠标一直按着」的状态（拖拽选择、拖动排序全被带偏）。
-    let pressed = false;
-    try {
-      await send('mousePressed', {});
-      pressed = true;
-      if (cdpSession.getEpoch(tabId) !== epoch)
-        throw new Error('STALE_SESSION：调试会话变化');
-    } finally {
-      if (pressed) await send('mouseReleased', {}).catch(() => undefined);
-    }
-  }
+  // 可信点击的几何采集 / 拒绝判定 / 派发序列已抽到 ./trusted-click.ts（与
+  // browser_upload 的诱导点击共用同一份机制），此处不再各留一份副本。
 
   private async focus(tabId: number, invalidate = false, context?: ToolExecutionContext) {
     const results = await boundedText(
@@ -961,120 +770,6 @@ export class BrowserInteractTool extends BaseBrowserTool {
         .filter((r) => r.result)
         .map((r) => ({ ...r.result, frameId: r.frameId })),
     );
-  }
-  /**
-   * set_files：会话工作区文件 → file input。
-   *
-   * 数据流：chatId 定位工作区 → 读字节（合计 ≤8MB）→ 分块 base64 注入页面
-   * 缓冲 → commit 组装 File/DataTransfer 赋值并派发 input/change → 回读
-   * input.files 校验。任何一步失败都会 best-effort 清理页面缓冲；失败路径
-   * 里文件从未写进控件（commit 内部先组装后一次赋值），语义是「未派发」，
-   * 例外只有 commit 的 VERIFY_FAILED（已赋值但页面回读不符 → unknown）。
-   */
-  private async executeSetFiles(
-    p: Params,
-    tab: { id: number; url: string },
-    check: () => Promise<void>,
-    context?: ToolExecutionContext,
-  ) {
-    const chatId =
-      typeof context?.chatId === 'string' ? context.chatId.trim() : '';
-    if (!chatId)
-      throw new Error(
-        'INVALID_ARGUMENT：set_files 需要会话工作区上下文（当前调用未携带 chatId，仅聊天内可用）',
-      );
-    const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
-    const specs: Array<{ name: string; size: number; mime: string }> = [];
-    const chunkLists: string[][] = [];
-    let totalBytes = 0;
-    for (const rawPath of p.paths!) {
-      const path = rawPath.trim();
-      let snapshot: { path: string; bytes: Uint8Array; size: number };
-      try {
-        snapshot = await readWorkspaceFileBytes(
-          chatId,
-          path,
-          context?.signal,
-          MAX_TOTAL_BYTES,
-        );
-      } catch (error) {
-        // 工作区读取失败（路径非法/不存在/超限）：原样透出可分析的分类文本
-        throw new Error('WORKSPACE_READ_FAILED：' + readableTextError(error));
-      }
-      totalBytes += snapshot.size;
-      if (totalBytes > MAX_TOTAL_BYTES)
-        throw new Error(
-          `FILE_TOO_LARGE：set_files 单次传输合计上限 8MB（当前已 ${totalBytes} 字节）。更大的文件请让用户在页面手动上传。`,
-        );
-      const name = path.split('/').pop() || path;
-      specs.push({ name, size: snapshot.size, mime: mimeOfWorkspaceFile(name) });
-      chunkLists.push(base64ChunksOf(snapshot.bytes));
-    }
-    const token = crypto.randomUUID().replace(/-/g, '');
-    try {
-      for (let fileIndex = 0; fileIndex < chunkLists.length; fileIndex++) {
-        for (const chunk of chunkLists[fileIndex]) {
-          await check();
-          await boundedText(
-            executeScriptBounded({
-              target: { tabId: tab.id, frameIds: [p.frameId!] },
-              world: 'ISOLATED',
-              func: setFileInputPayload,
-              args: ['append', token, fileIndex, chunk, p.elementId || '', []],
-            }, undefined, undefined, context),
-            '传输文件字节',
-          );
-        }
-      }
-      await check();
-      const results = await boundedText(
-        executeScriptBounded({
-          target: { tabId: tab.id, frameIds: [p.frameId!] },
-          world: 'ISOLATED',
-          func: setFileInputPayload,
-          args: ['commit', token, 0, '', p.elementId!, specs],
-        }, undefined, undefined, context),
-        '装载文件',
-      );
-      const result = results[0]?.result as
-        | { error?: string; files?: Array<{ name: string; size: number }>; message?: string; outcome?: string }
-        | undefined;
-      if (results.length !== 1 || !result)
-        throw new Error(
-          'INJECTION_NO_RESULT：目标 frame 未返回装载结果，无法确认是否执行；请观察页面上传回显后再决定。',
-        );
-      if (result.error) {
-        // VERIFY_FAILED = 已赋值但页面回读不符：文件可能部分生效 → unknown
-        if (result.error.startsWith('VERIFY_FAILED'))
-          return {
-            ...this.createErrorResponse(result.error),
-            data: {
-              outcome: 'unknown',
-              errorKind: 'EXECUTION_UNCERTAIN',
-              cause: { errorCode: 'VERIFY_FAILED', phase: 'verify' },
-            },
-          };
-        throw new Error(result.error);
-      }
-      return this.createSuccessResponse(
-        {
-          ...result,
-          outcome: result.outcome || 'files_set',
-          focus: await this.focus(tab.id, undefined, context),
-        },
-        result.message ||
-          '文件已装载并回读一致；业务接收情况请观察页面回显。',
-      );
-    } catch (error) {
-      // 中途失败：清理页面侧暂存缓冲（commit 内部也有 finally 兜底）
-      await executeScriptBounded({
-        target: { tabId: tab.id, frameIds: [p.frameId!] },
-        world: 'ISOLATED',
-        func: setFileInputPayload,
-        args: ['cleanup', token, 0, '', '', []],
-      }, undefined, undefined, context).catch(() => undefined);
-      throw error;
-    }
   }
 }
 export const browserInteractTool = new BrowserInteractTool();

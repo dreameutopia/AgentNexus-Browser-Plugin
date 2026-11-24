@@ -13,6 +13,7 @@
 | --- | --- | --- |
 | browser_observe | DOM 控件、输入、表格结构、选项、滚动容器、当前焦点、浏览器辅助功能树 | 未加载内容或整张工作簿的完整数据 |
 | browser_interact | click/fill/focus/keys/type/scroll，按节点引用操作 | 页面业务已保存、任意画布均可编辑 |
+| browser_upload | scan 一键盘点上传控件凭证（跨全部可注入 frame；分页同 observe：snapshotId + nextPage 续读）；set_files 从会话工作区装载文件：浏览器原生通道优先（真实文件 + 可信事件；按钮类目标先真实点击，系统文件选择器已被拦截），原生不可用时自动回退注入，纯拖拽区派发拖放序列 | 装载成功≠业务接收（以页面文件名/进度回显为准）；文件内容已实际传输给目标站点；拖放只有合成事件 |
 | browser_network_capture | start/read/stop，被动观察 start 之后的真实请求与文本响应（urlIncludes/urlExcludes/types/includeHeaders/durationSec 可选过滤与窗口；read 支持 onlyMissing 对账），完整正文进入 dataRef（**仅数据采集场景具备；文本通用助手与视觉通用助手 不携带**） | start 之前的历史请求、二进制协议解码、接口写权限 |
 | js_run | 指定 tab/frame 的脚本执行与工作区结果文件数据通道（每次执行结果自动落盘 results/，持久可分页核对） | 任意闭包、Worker、跨域 frame 自动可读 |
 | read_website | 全部可注入 frame、可访问 shadow root 的结构化 Markdown 正文（标题/表格/列表/代码块/链接；单页 3000 字符，完整正文落盘 content/*.md，后续页用 file_util(action="read", path, index) 续读，url= 可直读指定页） | 对 Canvas 像素的识别 |
@@ -90,6 +91,17 @@ keys/type 后读取返回的 focus。Tab、Enter、F2 可能切换到新编辑�
 
 脚本支持 Chrome FrameId，不会在子 frame 不可执行时静默改用主页面。编译权限探测失败才能安全切换引擎；用户代码已经开始、无返回或传输异常均不自动重放。代码统一为 async 函数体，使用 return 返回结果；不再猜测表达式完成值或通过错误文案重试。CDP 执行失败不再自动去另一个 world 重放。
 
+## 网页文件上传
+
+两步：`browser_upload(action="scan")` 取凭证 → `browser_upload(action="set_files", elementId, paths=[…])` 装载；通路由工具选择，模型不需要也不应该自己点「选择文件」再去操作 input。
+
+- scan 一处上传面一行：file input 恒定排在前，拖放区/按钮壳排在其后。标「禁用」的控件不能装载；标「隐藏」是常态（自定义上传组件几乎都把 input 藏起来），不是异常。表单提交按钮不会被当成上传入口。
+- set_files 的三级阶梯：目标是 file input（含子树内、开放/封闭影子树里、同源子 frame 里的）→ 直接原生装载；目标是按钮/可点击壳 → 先不点击地在目标子树里找 input（封闭影子树包壳的组件常把 input 藏在注入侧看不见的地方），找不到才做真实点击并等页面自己打开选择器；都不可行 → 回退页面注入（合成事件）。跨站 iframe（跨进程 frame）触达不到调试会话，只能走注入，结果里 `nativeFallbackReason` 会说明。
+- `outcome` 与 `method` 一起读：`files_set` + `native` = 浏览器本体装载（可信事件）；`files_set` + `injected` = 页面注入（合成事件，页面可能有只认可信事件的校验，更要看回显）；`files_dropped` 只表示拖放事件已派发。`readback=cleared_by_page` 表示页面读取后清空了 input（常见行为），不是失败。
+- `INDUCE_INCONCLUSIVE` / `AMBIGUOUS_TARGET`：点击后页面没有出现可唯一认领的控件（可能先打开了上传面板或菜单）→ 重新 scan，对新凭证调用，不要对同一凭证重复点击。`outcome=unknown`：动作已发出但未确认，先观察现状。
+- 隐私：文件含简历/证件等内容时传 `confirm=true` 请求用户放行；放行后文件只在内存里传递，不写入浏览器下载目录（原生通路会把文件临时写到下载目录，装载后立即删除）。
+- 不归本工具处理：浏览器扩展没有 `dom` 权限时注入侧看不见封闭影子根内部（只能靠 CDP 侧的子树搜索，控件自身不出行时无从定位）；页面用 File System Access API（`showOpenFilePicker`）打开的选择器无法代填，会如实报 `PICKER_UNSUPPORTED`；浏览器开启「下载前询问每个文件的保存位置」时原生通路不可用，自动回退注入。
+
 ## 恢复与技能记录
 
 STALE_ELEMENT/STALE_SNAPSHOT/FOCUS_CHANGED 重采；WRONG_TAB 用 tabId=引用来源标签页切回，或在当前页面重采；QUERY_MISMATCH 新建查询；无数据结合 coverage 判断。对结果不确定的发送、提交、追加先读取现状，禁止盲目重试。
@@ -113,6 +125,7 @@ STALE_ELEMENT/STALE_SNAPSHOT/FOCUS_CHANGED 重采；WRONG_TAB 用 tabId=引用�
 会话脚本求值统一由全局 js_run 提供：先用 file_util(action="create", path="scripts/xxx.js", content=...) 保存脚本，再按相对路径运行；内容脚本命令发送是不同能力，仍单独保留。
 
 - tests/tools/element-interaction.test.ts：实际 DOM 引用、快照、跨 tab/frame、过期、竞态、Shadow DOM、标准输入校验。
+- tests/tools/browser-upload.test.ts：上传面盘点分类（影子树/紧凑卡片/噪声/禁用）、目标判定与诱导差分、暂存层状态机、原生通道机制（frame 映射、DOM 域定位、回读、选择器拦截收尾）、宿主流程与失败定性、注入荷载自包含审计。
 - tests/tools/text-automation.test.ts：辅助功能引用、原生键盘释放/取消、状态变更与真实响应捕获的协议模拟。
 - npm run test:text-browser：真实 Chromium 的名称框/F2/Unicode/Enter、可信按键、AX 激活、容器双轴滚动、iframe/shadow 输入、响应正文 dataRef、大结果完整暂存、脚本错误/无结果不重放；断言零截图调用。
 

@@ -123,7 +123,9 @@ text 模式支持 Unicode，但不模拟输入法候选窗或 composition 流程
 
 失败结果保留 `success:false`、可读 `error`，并在 `data.diagnostic` 和文本内容中返回结构化诊断。
 `code` 区分参数错误、目标不可用、截图过期、几何变化、焦点变化、取消、超时、传输、打标及清理错误。
-参数类错误的 `error` 字符串内联列出该 action 允许的全部字段、被拒字段与一句话修复指引（`hint`）——模型只看 error 一行也能直接修正下一次调用；诊断 `details` 同时保留结构化 `allowedFields`/`fields`/`argIndex`。
+参数类错误的 `error` 字符串内联列出该 action 允许的全部字段、被拒字段或期望形态（`expected`/`received`/`receivedValue`）与一句话修复指引（`hint`）——模型只看 error 一行也能直接修正下一次调用；诊断 `details` 同时保留结构化 `allowedFields`/`fields`/`argIndex`。
+参数错误的恢复建议是「改参数后重发」，不是「重新截图」：页面状态没变，重拍既修不好参数也只会耗掉一轮（旧的通用恢复建议会让模型在同一个坏参数上反复换新截图重试）。
+坐标类参数（`point`/`region`）额外做一次归一化：模型把嵌套对象序列化成 JSON 字符串发来时，运行时解析成同形对象再校验——意图明确、代价为零；解析不出同形对象才按类型错误拒绝，并内联「期望形态 + 实际收到的类型和值 + 修法」。
 脚本注入失败经统一注入安全层分类（参数不可序列化、页面不可注入、frame 被移除、标签页消失、权限/受保护页面、注入函数页面内抛错、无结果帧），映射为对应错误码并附恢复建议；注入参数在发出前归一为纯 JSON 值（缺省传 null 而非 undefined），杜绝 Chrome 序列化拒绝。
 诊断包含 `action`、`screenshotId`/`correlationId`（适用时）、恢复建议与 `retryAutomatically:false`。
 交互中途失败的 details 还包含 `outcomeUncertain`、最后 CSS 坐标与 `progress`：已释放的点击数、已输入 UTF-16 长度、已发送的滚轮累计量、拖拽阶段。

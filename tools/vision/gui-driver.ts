@@ -4,7 +4,7 @@ import { enableScopedPageFocus } from '../browser/browser-scope';
 import { cdpSession } from '../browser/cdp-session';
 import { finiteRange, motionPath, relativePoint, toViewport, pngDimensions, verifyScreenshotGeometry, sameViewport, type RelativePoint, type Viewport } from './coordinates';
 import { annotationPayload, focusedEditablePayload } from './dom-inspection';
-import { bounded, GuiError, withGuiCleanup } from './gui-errors';
+import { bounded, GuiError, withGuiCleanup, enrichArgumentError } from './gui-errors';
 import { injectScript } from './injection';
 import { resolveKeys, validateModifiers, MODIFIER_BITS, type Modifier, type KeyDefinition } from './key-definitions';
 import { VISION_CAPABILITIES } from './capabilities';
@@ -334,15 +334,33 @@ export async function withReadSnapshot<T>(id: unknown, consume: boolean, signal:
   });
 }
 
-export function validateGuiArgs(action: GuiAction, p: GuiParameters) {
-  if (!GUI_ACTIONS.includes(action)) throw new GuiError('INVALID_ARGUMENT', `Unsupported GUI action: ${String(action)}`);
-  if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Parameters must be an object');
+/** 每个 action 的合法字段集合——运行时边界、错误文案与 schema 共用同一份口径。 */
+function allowedGuiFields(action: GuiAction): string[] {
   const specific: Record<GuiAction, string[]> = {
     click: ['point','button','count','modifiers','holdMs'], drag: ['from','to','durationMs','button','modifiers','waypoints','holdBeforeMs','holdAfterMs'], scroll: ['point','direction','percent','durationMs','deltaX','deltaY','modifiers'],
     input: ['point','text','clickFirst','clear','inputMode'], hover: ['point','durationMs','modifiers'], keyboard: ['keys'], mark: [], inspect: ['id'],
   };
   const hasCoordinates=['click','drag','input','hover','scroll'].includes(action);
-  const allowed = new Set(['screenshotId','confirm','description', ...(hasCoordinates?['viewId','guardId']:[]), ...specific[action]]);
+  return ['screenshotId','confirm','description', ...(hasCoordinates?['viewId','guardId']:[]), ...specific[action]];
+}
+
+/**
+ * 手势参数校验：任何失败都必须内联「允许字段 + 期望形态 + 一句话修法」，
+ * 否则模型只看得见「失败」看不见「怎么改」（实测：point 被传成 JSON 字符串时，
+ * 旧文案没有字段清单，模型把 59 改成 59.0 连续重试，越改越偏）。
+ */
+export function validateGuiArgs(action: GuiAction, p: GuiParameters) {
+  const allowed = allowedGuiFields(action);
+  try {
+    validateGuiArgsBody(action, p, allowed);
+  } catch (error) {
+    throw enrichArgumentError(error, allowed, action);
+  }
+}
+function validateGuiArgsBody(action: GuiAction, p: GuiParameters, allowedFields: string[]) {
+  if (!GUI_ACTIONS.includes(action)) throw new GuiError('INVALID_ARGUMENT', `Unsupported GUI action: ${String(action)}`);
+  if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Parameters must be an object');
+  const allowed = new Set(allowedFields);
   const unknown = Object.keys(p).filter(k => !allowed.has(k));
   if (unknown.length) throw new GuiError('INVALID_ARGUMENT',
     `Unexpected parameters for ${action}: ${unknown.join(', ')}. This action accepts: ${[...allowed].join(', ')}.`,
@@ -354,15 +372,17 @@ export function validateGuiArgs(action: GuiAction, p: GuiParameters) {
   for(const key of ['viewId','guardId'] as const) if(p[key]!==undefined && (typeof p[key]!=='string' || !p[key] || p[key]!.length>128)) throw new GuiError('INVALID_ARGUMENT',`${key} must be a nonempty opaque ID`);
   if((p.viewId || p.guardId) && action!=='drag' && !p.point) throw new GuiError('INVALID_ARGUMENT','viewId/guardId requires an explicit point');
   for (const key of ['clickFirst', 'clear', 'confirm'] as const) if (p[key] !== undefined && typeof p[key] !== 'boolean') throw new Error(`${key} must be boolean`);
-  if (['click', 'input', 'hover'].includes(action)) relativePoint(p.point);
-  if (action === 'drag') { relativePoint(p.from); relativePoint(p.to); }
+  // 坐标归一化写回 p：JSON 字符串形式的 point 在这里被解析成对象，
+  // 后续取点（toViewport / mapViewPoint / 事件派发）拿到的都是规范形态。
+  if (['click', 'input', 'hover'].includes(action)) p.point = relativePoint(p.point);
+  if (action === 'drag') { p.from = relativePoint(p.from); p.to = relativePoint(p.to); }
   validateModifiers(p.modifiers);
   if (p.waypoints !== undefined) {
     if (!Array.isArray(p.waypoints) || p.waypoints.length > 128) throw new GuiError('INVALID_ARGUMENT','waypoints accepts at most 128 relative points');
-    p.waypoints.forEach(relativePoint);
+    p.waypoints = p.waypoints.map(relativePoint);
   }
   for (const k of ['holdMs','holdBeforeMs','holdAfterMs'] as const) if (p[k] !== undefined) finiteRange(p[k],k,0,3000);
-  if (p.point !== undefined) relativePoint(p.point);
+  if (p.point !== undefined) p.point = relativePoint(p.point);
   if (p.durationMs !== undefined) finiteRange(p.durationMs, 'durationMs', 200, 3000);
   if (action === 'click') {
     if (p.count === null || p.button === null) throw new GuiError('INVALID_ARGUMENT', 'count/button cannot be null');

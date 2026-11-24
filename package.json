@@ -33,6 +33,8 @@
     "test:frame-read-browser": "node tests/tools/frame-read-browser-probe.mjs",
     "test:semantic-controls": "node tests/tools/semantic-controls-browser.mjs",
     "test:semantic-controls:unit": "node tests/tools/run-semantic-controls.mjs",
+    "test:upload-browser": "node tests/tools/upload-browser-probe.mjs",
+    "test:upload-staging-browser": "node tests/tools/upload-staging-browser-probe.mjs",
     "test:image-context": "node tests/image-context/run.mjs",
     "test:message-meta": "node tests/message-meta/run.mjs",
     "test:message-collapse": "node tests/message-collapse/run.mjs",

@@ -13,6 +13,40 @@ const v = { width: 1440, height: 900, pageX: 0, pageY: 0, scale: 1 };
 assert.deepEqual(toViewport({ x: 500, y: 500 }, v), { x: 720, y: 450 });
 assert.deepEqual(toViewport({ x: 1000, y: 1000 }, v), { x: 1439.5, y: 899.5 });
 for (const p of [null, [1, 2], { x: NaN, y: 1 }, { x: Infinity, y: 2 }, { x: '50', y: 2 }, { x: -1, y: 1 }, { x: 1, y: 1001 }]) assert.throws(() => relativePoint(p));
+// 坐标容错：嵌套对象被序列化成 JSON 字符串时按同形对象归一化（实测弱函数调用模型的高频错法）。
+assert.deepEqual(relativePoint('{"x":59,"y":118}'), { x: 59, y: 118 });
+assert.deepEqual(relativePoint(' {"x":0,"y":1000} '), { x: 0, y: 1000 });
+// 类型错误必须自带「期望形态 + 实际收到 + 修法」，并且不能把恢复建议指向重新截图。
+{
+  let error: unknown;
+  try { relativePoint('not-json'); } catch (caught) { error = caught; }
+  assert.ok(error instanceof GuiError, 'a non-object point must raise GuiError');
+  const typed = error as GuiError;
+  assert.equal(typed.code, 'INVALID_ARGUMENT');
+  assert.match(typed.message, /point must be object \{x:number,y:number\}/);
+  assert.match(String(typed.details.expected), /\{x:number,y:number\}/);
+  assert.equal(typed.details.receivedType, 'string');
+  assert.match(String(typed.hint), /JSON object/);
+  assert.doesNotMatch(typed.recovery, /fresh screenshot/i);
+}
+// 字符串里形状不对的坐标仍按值域错误拒绝，且带上收到的值。
+assert.throws(() => relativePoint('{"x":"59","y":118}'), /x must be a finite number in \[0, 1000\]/);
+// 工具面口径：字符串坐标归一化后照常执行；参数错误必须「只看 error 一行就能自我纠正」。
+{
+  const gui = new VisionGuiTool();
+  const coerced = validateVisionGuiArgs({ action: 'click', screenshotId: 's', point: '{"x":59,"y":118}' });
+  assert.deepEqual((coerced.parameters as any).point, { x: 59, y: 118 });
+  const failed = await gui.execute({ action: 'click', screenshotId: 's', point: 'not-json' });
+  assert.equal(failed.success, false);
+  const message = String(failed.error);
+  assert.match(message, /point must be object \{x:number,y:number\}/);
+  assert.match(message, /received: string/);
+  assert.match(message, /allowed fields:/);
+  assert.match(message, /Fix:/);
+  // 恢复建议不得把模型导向「重新截图」——参数错误与页面状态无关。
+  assert.doesNotMatch(message, /Capture a fresh screenshot/);
+  assert.doesNotMatch(String(failed.data!.diagnostic.recovery), /fresh screenshot/i);
+}
 const path = motionPath({ x: 10, y: 10 }, { x: 900, y: 600 }, 40, 3);
 assert.deepEqual(path.at(-1), { x: 900, y: 600 });
 assert.ok(Math.hypot(path[1].x - path[0].x, path[1].y - path[0].y) < Math.hypot(path[20].x - path[19].x, path[20].y - path[19].y));

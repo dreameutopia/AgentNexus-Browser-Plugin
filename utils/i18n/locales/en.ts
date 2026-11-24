@@ -324,6 +324,8 @@ const en: Schema = {
       chartRenderFailed: 'Chart rendering failed; showing source code',
       componentDiffLabel: 'Code changes',
       componentSourceLabel: 'Source: ',
+      componentItemsMore: '{count} more not shown',
+      componentItemsTruncated: 'Content truncated',
       saveImageLabel: 'Save',
       saveImageDoneLabel: 'Saved',
       tableLabel: 'Table',
@@ -541,7 +543,7 @@ const en: Schema = {
       hide: 'Hide',
       modelName: 'Model name',
       // Protocol-level input hints (paired with driver-registry url/model examples)
-      urlPlaceholderOpenai: 'OpenAI-compatible API URL (auto-appends /chat/completions)',
+      urlPlaceholderOpenai: 'OpenAI Chat Completions URL (auto-appends /chat/completions)',
       urlPlaceholderOllama: 'Ollama service URL (auto-appends /api/chat)',
       urlPlaceholderGemini: 'Gemini API URL (auto-appends /models)',
       urlPlaceholderClaude: 'Claude API URL (auto-appends /messages)',

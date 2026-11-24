@@ -1,15 +1,25 @@
-import { GuiError } from './gui-errors';
-import { finiteRange, relativePoint, type RelativePoint } from './coordinates';
+import { ARGUMENT_RECOVERY, GuiError } from './gui-errors';
+import { coerceJsonObject, finiteRange, relativePoint, REGION_EXPECTATION, type RelativePoint } from './coordinates';
 
 export interface ImageRegion { x:number; y:number; width:number; height:number }
 export interface CropPlan { x:number; y:number; width:number; height:number; outputWidth:number; outputHeight:number; region:ImageRegion }
 export function imageRegion(raw: unknown): ImageRegion {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => !['x','y','width','height'].includes(k)))
-    throw new GuiError('INVALID_ARGUMENT','region requires only x/y/width/height in original screenshot coordinates');
-  const r = raw as ImageRegion;
+  // 弱函数调用模型常把 region 序列化成 JSON 字符串——与 point 同源，
+  // 能解析成同形对象就归一化，解析不出才按类型错误拒绝并说清怎么改。
+  const candidate = coerceJsonObject(raw) ?? raw;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) ||
+      Object.keys(candidate).some(k => !['x','y','width','height'].includes(k)))
+    throw new GuiError('INVALID_ARGUMENT',`region must be ${REGION_EXPECTATION}`,
+      { field:'region', expected:REGION_EXPECTATION, receivedType:raw === null ? 'null' : Array.isArray(raw) ? 'array' : typeof raw,
+        receivedValue: typeof raw === 'string' ? raw.slice(0,120) : JSON.stringify(raw)?.slice(0,120) },
+      ARGUMENT_RECOVERY,
+      'Send region as a JSON object, e.g. {"x":100,"y":200,"width":300,"height":200} — never as a JSON-encoded string.');
+  const r = candidate as unknown as ImageRegion;
   finiteRange(r.x,'region.x',0,1000); finiteRange(r.y,'region.y',0,1000);
   finiteRange(r.width,'region.width',0.001,1000); finiteRange(r.height,'region.height',0.001,1000);
-  if (r.x+r.width > 1000+1e-8 || r.y+r.height > 1000+1e-8) throw new GuiError('INVALID_ARGUMENT','region extends beyond the original screenshot');
+  if (r.x+r.width > 1000+1e-8 || r.y+r.height > 1000+1e-8) throw new GuiError('INVALID_ARGUMENT','region extends beyond the original screenshot',
+    { field:'region', expected:REGION_EXPECTATION }, ARGUMENT_RECOVERY,
+    'Shrink the region so x+width and y+height stay within 0..1000.');
   return {...r};
 }
 export function planCrop(size:{width:number;height:number}, raw:unknown, scale=2): CropPlan {

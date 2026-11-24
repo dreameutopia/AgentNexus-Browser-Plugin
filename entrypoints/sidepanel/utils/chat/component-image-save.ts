@@ -2,7 +2,8 @@
  * 组件保存为图片（document 级事件委托）
  *
  * 覆盖消息容器内**所有**由模型输出触发、由侧边栏可信渲染的富组件：
- *   1. 信封组件（stat / table / timeline / tree / insight）——同步可信 HTML；
+ *   1. 信封组件（stat / bars / table / timeline / tree / insight）、条目组（steps / cards，
+ *      图标 + 标题 + 说明）与卡片式流程图（flow）——同步可信 HTML；
  *   2. 数据图表（ECharts，沙箱 iframe 渲染）；
  *   3. 图表（Mermaid / PlantUML，SVG / 远程 img）；
  *   4. diff 块（unified diff 行级着色）。
@@ -515,6 +516,24 @@ function parseViewBox(svg: string): { width: number; height: number } {
   return { width: Math.max(width, 1), height: Math.max(height, 1) };
 }
 
+/**
+ * 设置按钮的显示文案。
+ *
+ * 富组件的保存按钮带一个内联 SVG 图标 + 一个文字标签（.component-save-label，
+ * 见 rich-components/component-actions.ts）：反馈时**只改标签文字**，图标保留。
+ * 没有标签的老按钮（图表 / 图块头部）退回改整个 textContent。
+ *
+ * 导出供回归测试直接验证（图标必须在改文案后仍在）。
+ */
+export function setSaveLabel(button: HTMLElement, label: string): void {
+  const labelEl = button.querySelector<HTMLElement>('.component-save-label');
+  if (labelEl) {
+    labelEl.textContent = label;
+    return;
+  }
+  button.textContent = label;
+}
+
 /** 按钮反馈：保存中 → 已保存（复用 code-copy 的 .copied 样式语义） */
 async function saveWithFeedback(button: HTMLElement): Promise<void> {
   if (button.dataset.componentSaveBusy === '1') return;
@@ -533,13 +552,13 @@ async function saveWithFeedback(button: HTMLElement): Promise<void> {
 
   try {
     await saveComponentImage(root);
-    button.textContent = doneLabel;
+    setSaveLabel(button, doneLabel);
     button.classList.add('copied');
   } catch (error) {
     console.warn('[ComponentSave] 保存组件图片失败:', error);
   } finally {
     window.setTimeout(() => {
-      button.textContent = idleLabel;
+      setSaveLabel(button, idleLabel);
       button.classList.remove('copied');
       delete button.dataset.componentSaveBusy;
     }, FEEDBACK_DURATION_MS);

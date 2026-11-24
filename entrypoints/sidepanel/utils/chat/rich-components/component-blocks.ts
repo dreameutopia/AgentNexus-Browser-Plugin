@@ -1,5 +1,5 @@
 /**
- * 同步信封组件构建器（stat / table / timeline / tree / insight）+ diff 围栏构建器
+ * 同步信封组件构建器（stat / bars / table / timeline / tree / insight）+ diff 围栏构建器
  *
  * 与 stat-card.ts 同一信任模型：模型内容在本模块只经历
  * 「envelope 归一化（envelope.ts）→ 受控模板拼装 + 全量 escapeHtml」
@@ -17,14 +17,21 @@
  *   .component-tree-block .tree-row[data-depth]     — 缩进层级（padding 由宿主计算）
  *   .component-insight-block .ins-item(.ins-claim/.ins-evidence/.ins-source)
  *     .ins-conf.lv-high/.lv-mid/.lv-low/.lv-unknown — 置信度徽标
+ *   .component-bars-block .bar-row[data-tone] — 指标条：.bar-head(.bar-label + .bar-note)
+ *     + .bar-track > .bar-fill（宽度由宿主按 数值 / 满格 计算）
  *   .diff-block .diff-line.add/.del/.meta           — unified diff 行级着色
+ * 条目组（```steps / ```cards）的构建器在 item-list.ts，同属这一信任模型。
  */
 
 import { escapeHtml } from '../html-escape';
 import { TREND_ARROW_SVG } from '../stat-card';
 import { t } from '@/utils/i18n/core';
-import type { NormalizedEnvelope, RichCell } from './envelope';
+import { coerceNumber, type NormalizedEnvelope, type RichCell } from './envelope';
+import { resolveItemTone, type ItemTone } from './item-list-icons';
+import { buildComponentSaveAction, buildComponentSaveActionInline } from './component-actions';
 
+/** 兼容导出：按钮标记的单一事实源在 component-actions.ts（此处仅转出） */
+export { buildComponentSaveAction, buildComponentSaveActionInline };
 /** stat 组件行数上限（与 legacy stat-card zod 契约一致；超限改判为 table 渲染） */
 const STAT_MAX_ROWS = 6;
 /** insight 组件行数上限（超过 = 建模错误，应改用 table；超限降级源码） */
@@ -88,28 +95,18 @@ function sourceFootnote(source: string): string {
 }
 
 /**
- * 头部动作条（同步组件：stat / table / timeline / tree / insight / diff）。
+ * 头部动作条（同步组件：stat / table / timeline / tree / insight / bars，以及
+ * 条目组 steps / cards、流程图 flow——见 item-list.ts / flow-diagram.ts）。
  *
  * 富组件的头部动作只有一个「保存」：把当前组件导出为高清 PNG（委托见
- * component-image-save.ts）。与图表 / 图块的头部同构——标签 + 按钮，
- * 按钮复用 .code-copy-btn 的外观（组件块没有 .code-block-wrapper 祖先，
- * 由 .component-block / .stat-card-block / .diff-block 作用域提供样式）。
+ * component-image-save.ts）。标记由 component-actions.ts 统一产出——按钮本体
+ * （图标 + 文字标签）与两种容器形态（悬浮标 / 行内）都在那里。
  */
-function saveAction(): string {
-  const idle = escapeHtml(t('sidepanel.chat.saveImageLabel'));
-  const done = escapeHtml(t('sidepanel.chat.saveImageDoneLabel'));
-  return (
-    `<div class="component-block-actions">` +
-    `<button type="button" class="code-copy-btn component-save-btn"` +
-    ` data-save-idle-label="${idle}" data-save-done-label="${done}">${idle}</button>` +
-    `</div>`
-  );
-}
 
 function wrapBlock(extraClass: string, title: string, inner: string, source = ''): string {
   return (
     `<div class="component-block ${extraClass}">` +
-    saveAction() +
+    buildComponentSaveAction() +
     (title ? `<div class="component-block-title">${escapeHtml(title)}</div>` : '') +
     sourceFootnote(source) +
     inner +
@@ -209,7 +206,7 @@ function buildStatBlock(env: NormalizedEnvelope): string | null {
 
   return (
     `<div class="stat-card-block">` +
-    saveAction() +
+    buildComponentSaveAction() +
     (env.title ? `<div class="stat-card-block-title">${escapeHtml(env.title)}</div>` : '') +
     sourceFootnote(env.source) +
     `<div class="stat-cards">${cards.join('')}</div>` +
@@ -491,6 +488,138 @@ function buildInsightBlock(env: NormalizedEnvelope): string | null {
   );
 }
 
+// ==================== bars（指标条：每行 = 指标 + 数值 + 右侧结论） ====================
+
+/** bars 行数上限（超过 = 建模错误，应改用 table；超限改判为表格，数据不丢） */
+const BARS_MAX_ROWS = 20;
+
+type BarsRole = 'label' | 'value' | 'note' | 'tone';
+
+/**
+ * bars 的列角色：按**列名语义**识别（中英文皆可），未命中再按数据形态兜底——
+ *    value：数值列（指标条的本体）；label：指标名；note：右侧结论文字；tone：着色。
+ * 色调列只认列名（数值列里不会混着 good / warn 这种词，但指标名可能叫「状态」）。
+ */
+const BARS_VALUE_COLUMN_RE = /数值|评分|得分|分值|分数|占比|比例|完成度|value|score|rating|percent|pct|progress/i;
+const BARS_TONE_COLUMN_RE = /色调|颜色|色彩|tone|color|colour/i;
+const BARS_LABEL_COLUMN_RE = /指标|维度|项目|名称|能力|label|name|metric|item/i;
+
+/** 单元格是否可解析成数值（数值列判定用） */
+function isNumericCell(value: RichCell): boolean {
+  return coerceNumber(value) !== null;
+}
+
+function barsColumnRoles(env: NormalizedEnvelope): (BarsRole | null)[] {
+  const roles: (BarsRole | null)[] = env.columns.map(() => null);
+  const taken = new Set<number>();
+
+  const claim = (index: number, role: BarsRole): void => {
+    roles[index] = role;
+    taken.add(index);
+  };
+
+  // 1. 色调列：只认列名
+  const toneByLabel = env.columns.findIndex(col => BARS_TONE_COLUMN_RE.test(col));
+  if (toneByLabel >= 0) claim(toneByLabel, 'tone');
+
+  // 2. 数值列：列名命中且至少有一个数值（个别单元格写坏不该让整列失效）；
+  //    否则取数值占比 ≥ 70% 的第一列
+  const free = env.columns.map((_, index) => index).filter(index => !taken.has(index));
+  let valueCol =
+    free.find(
+      index => BARS_VALUE_COLUMN_RE.test(env.columns[index]) && env.rows.some(row => isNumericCell(row[index])),
+    ) ?? -1;
+  if (valueCol < 0) {
+    valueCol = free.find(index => isNumericColumn(env.rows, index)) ?? -1;
+  }
+  if (valueCol < 0) return roles; // 没有数值列：调用方降级
+  claim(valueCol, 'value');
+
+  // 3. 指标列：剩余列里先找列名语义命中的，否则取第一列
+  const rest = free.filter(index => index !== valueCol);
+  const labelCol = rest.find(index => BARS_LABEL_COLUMN_RE.test(env.columns[index])) ?? rest[0] ?? -1;
+  if (labelCol >= 0) claim(labelCol, 'label');
+
+  // 4. 其余文本列依次作为右侧结论（多列时按出现顺序拼接）
+  for (const index of rest) {
+    if (!taken.has(index)) claim(index, 'note');
+  }
+  return roles;
+}
+
+/** 色调列单元格 → 色调：先认色调名（good / warn …），再按状态关键词（完成 / 异常 …）复用表格的判定口径 */
+function barsToneOfCell(value: RichCell): ItemTone {
+  if (typeof value !== 'string') return 'info';
+  const text = value.trim();
+  if (!text || text.length > 30) return 'info';
+  const explicit = resolveItemTone(text);
+  if (explicit) return explicit;
+  const status = statusClassOf(value);
+  return status === 'st-good' ? 'good' : status === 'st-warn' ? 'warn' : status === 'st-bad' ? 'bad' : 'info';
+}
+
+/**
+ * 信封 bars → 指标条组。
+ *
+ * 每行 = 指标名 + 一条按数值占比填充的横条 + 右侧结论；数值满格取可选字段 max，
+ * 未声明时按 100（全部取值都是 0~1 的小数时按 1）；超出满格的值钳到满格。
+ * 超过 20 行判建模超限（提示词教「超出改用 table」）：改判为表格，数据不丢。
+ */
+function buildBarsBlock(env: NormalizedEnvelope): string | null {
+  if (env.rows.length > BARS_MAX_ROWS) return buildTableBlock(env);
+
+  const roles = barsColumnRoles(env);
+  const indexOf = (role: BarsRole): number => roles.indexOf(role);
+  const valueIdx = indexOf('value');
+  const labelIdx = indexOf('label');
+  const toneIdx = indexOf('tone');
+  const noteIdxs = roles.map((role, index) => (role === 'note' ? index : -1)).filter(index => index >= 0);
+  if (valueIdx < 0 || labelIdx < 0) return null;
+
+  const values = env.rows.map(row => coerceNumber(row[valueIdx]));
+  const validValues = values.filter((value): value is number => value !== null);
+  if (validValues.length === 0) return null;
+
+  // 满格：显式 max 优先；否则全部取值都在 0~1 之间且至少一个带小数 → 按 1（比例 / 系数写法），
+  // 其余按 100（评分 / 百分比）
+  let max = env.max;
+  if (max <= 0) {
+    const allFraction =
+      validValues.every(value => value >= 0 && value <= 1) && validValues.some(value => !Number.isInteger(value));
+    max = allFraction ? 1 : 100;
+  }
+
+  const rowsHtml = env.rows.map(row => {
+    const label = labelIdx >= 0 ? plainText(row[labelIdx]) : '';
+    const value = coerceNumber(row[valueIdx]);
+    const note = noteIdxs
+      .map(index => plainText(row[index]))
+      .filter(Boolean)
+      .join(' · ');
+    // 右侧文字：有结论列显示结论；否则显示数值本身（非 100 满格时带满格，如 4.2 / 5）
+    const valueText = value === null ? '' : String(value);
+    const valueLabel = `${valueText}${max !== 100 ? ` / ${max}` : ''}${env.unit ? ` ${env.unit}` : ''}`;
+    const right = note || valueLabel;
+    const percent = value === null ? 0 : Math.min(100, Math.max(0, (value / max) * 100));
+    const tone = toneIdx >= 0 ? barsToneOfCell(row[toneIdx]) : 'info';
+
+    return (
+      `<div class="bar-row${value === null ? ' bar-row-empty' : ''}" data-tone="${tone}">` +
+      `<div class="bar-head">` +
+      `<span class="bar-label">${escapeHtml(label || '—')}</span>` +
+      (right ? `<span class="bar-note">${escapeHtml(right)}</span>` : '') +
+      `</div>` +
+      `<div class="bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"` +
+      ` aria-valuenow="${Math.round(percent).toFixed(0)}"${label ? ` aria-label="${escapeHtml(label)}"` : ''}>` +
+      `<span class="bar-fill" style="width:${percent.toFixed(2)}%"></span>` +
+      `</div>` +
+      `</div>`
+    );
+  });
+
+  return wrapBlock('component-bars-block', env.title, `<div class="bar-list">${rowsHtml.join('')}</div>`, env.source);
+}
+
 // ==================== 统一分发 ====================
 
 /** 信封 → 同步组件 HTML；类型不属于同步集或结构不满足返回 null（降级源码） */
@@ -498,6 +627,8 @@ export function buildEnvelopeComponentBlock(env: NormalizedEnvelope): string | n
   switch (env.type) {
     case 'stat':
       return buildStatBlock(env);
+    case 'bars':
+      return buildBarsBlock(env);
     case 'table':
       return buildTableBlock(env);
     case 'timeline':
@@ -549,7 +680,7 @@ export function buildDiffBlock(code: string): string {
     `<span class="diff-label">${escapeHtml(t('sidepanel.chat.componentDiffLabel'))}</span>` +
     `<span class="diff-stats"><span class="diff-add-count">+${added}</span>` +
     `<span class="diff-del-count">−${removed}</span></span>` +
-    saveAction() +
+    buildComponentSaveActionInline() +
     `</div>` +
     `<pre class="diff-body">${lineHtml.join('')}</pre>` +
     `</div>\n`

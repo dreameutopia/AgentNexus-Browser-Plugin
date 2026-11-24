@@ -3,6 +3,12 @@ import './mermaid-host';
 import './python-host';
 import { handleClipboardMessage } from './clipboard-host';
 import { CLIPBOARD_MSG, isClipboardRequest } from '@/tools/browser/clipboard-protocol';
+// 网页上传的原生通道需要 blob URL 才能 chrome.downloads 落临时文件，而 service
+// worker 没有 URL.createObjectURL——由本 offscreen 文档代为签发（BroadcastChannel
+// 传 Blob；协议见 tools/browser/upload-staging-protocol.ts）。
+import { installUploadStagingHost } from './upload-staging-host';
+
+installUploadStagingHost();
 
 type ErrorDetails = Record<string, unknown>;
 type DisplayMediaConstraints = {

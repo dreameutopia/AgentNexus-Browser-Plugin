@@ -55,7 +55,9 @@ export function validateObservationObject(
   fields: string[],
 ): Record<string, unknown> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
-    throw new GuiError("INVALID_ARGUMENT", "Parameters must be an object");
+    throw new GuiError("INVALID_ARGUMENT", "Parameters must be an object",
+      { allowedFields: fields }, undefined,
+      "Send the action parameters as one top-level object, e.g. {\"action\":\"read\",\"screenshotId\":\"<latest id>\"}.");
   if (Object.keys(raw).some((k) => !fields.includes(k)))
     throw new GuiError(
       "INVALID_ARGUMENT",
@@ -85,12 +87,16 @@ export function validateObservationObject(
       "INVALID_ARGUMENT",
       "description must be a string of at most 2000 characters",
       { allowedFields: fields },
+      undefined,
+      "Send description as a string of at most 2000 characters.",
     );
   if (args.confirm !== undefined && typeof args.confirm !== "boolean")
     throw new GuiError(
       "INVALID_ARGUMENT",
       "confirm must be a boolean",
       { allowedFields: fields },
+      undefined,
+      "Send confirm as true or false (or omit it).",
     );
   return args;
 }
@@ -105,7 +111,7 @@ export function validateCheckArgs(raw: unknown): CheckArgs {
     "description",
     "confirm",
   ]) as unknown as CheckArgs;
-  if (args.point !== undefined) relativePoint(args.point);
+  if (args.point !== undefined) args.point = relativePoint(args.point);
   if (
     args.viewId !== undefined &&
     (typeof args.viewId !== "string" ||
@@ -116,6 +122,9 @@ export function validateCheckArgs(raw: unknown): CheckArgs {
     throw new GuiError(
       "INVALID_ARGUMENT",
       "viewId requires a point and a nonempty view ID",
+      { allowedFields: ["screenshotId", "point", "viewId", "expect", "timeoutMs", "stableMs", "description", "confirm"] },
+      undefined,
+      "Send viewId together with a point measured inside that zoom view.",
     );
   if (args.timeoutMs !== undefined)
     finiteRange(args.timeoutMs, "timeoutMs", 0, 5000);

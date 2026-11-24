@@ -132,7 +132,7 @@ export const aiUsageMetrics = {
 // ── 桩：协议驱动注册表（只保留展示名） ──
 const DRIVER_STUB = `
 const LABELS = {
-  openai: 'OpenAI',
+  openai: 'OpenAI Chat Completions',
   anthropic: 'Anthropic',
   gemini: 'Gemini',
   ollama: 'Ollama',

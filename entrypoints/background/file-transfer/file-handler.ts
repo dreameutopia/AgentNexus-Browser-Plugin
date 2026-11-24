@@ -7,9 +7,6 @@ import {
   WebSocketMessage,
   MessageType,
   FileMetadataPayload,
-  FilePathRequestPayload,
-  FileSendErrorPayload,
-  WebSocketEventType,
 } from '../ws/websocket-types';
 import { WebSocketClient } from '../ws/websocket-client';
 
@@ -20,144 +17,8 @@ export class FileHandler {
   private client: WebSocketClient;
   private pendingFiles: Map<string, { file: File; correlationId: string }> = new Map();
   
-  // 用于存储文件请求的回调
-  private pendingFileRequests: Map<string, {
-    resolve: (data: { fileName: string; data: ArrayBuffer }) => void;
-    reject: (error: Error) => void;
-    timeout: number;
-  }> = new Map();
-  
-  // 临时存储接收到的元数据，等待二进制数据
-  private pendingBinaryMetadata: Map<string, { fileName: string; fileSize: number }> = new Map();
-
   constructor(client: WebSocketClient) {
     this.client = client;
-    this.setupEventListeners();
-  }
-
-  /**
-   * 设置事件监听
-   */
-  private setupEventListeners(): void {
-    // 监听消息接收事件，处理 FILE_METADATA 和 FILE_SEND_ERROR
-    this.client.on(WebSocketEventType.MESSAGE_RECEIVED, (message: WebSocketMessage) => {
-      if (message.type === MessageType.FILE_METADATA && message.correlationId) {
-        this.handleFileMetadataFromBackend(message);
-      } else if (message.type === MessageType.FILE_SEND_ERROR && message.correlationId) {
-        this.handleFileSendError(message);
-      }
-    });
-    
-    // 监听二进制数据接收事件
-    this.client.on(WebSocketEventType.BINARY_RECEIVED, (data: ArrayBuffer) => {
-      this.handleBinaryDataFromBackend(data);
-    });
-  }
-
-  /**
-   * 处理从后端接收的文件元数据
-   */
-  private handleFileMetadataFromBackend(message: WebSocketMessage<FileMetadataPayload>): void {
-    const correlationId = message.correlationId!;
-    const { fileName, fileSize } = message.payload;
-    
-    console.log(`[FileHandler] 收到后端文件元数据: ${fileName}, 大小: ${fileSize}, correlationId: ${correlationId}`);
-    
-    // 存储元数据，等待二进制数据
-    this.pendingBinaryMetadata.set(correlationId, { fileName, fileSize });
-  }
-
-  /**
-   * 处理从后端接收的二进制数据
-   */
-  private handleBinaryDataFromBackend(data: ArrayBuffer): void {
-    console.log(`[FileHandler] 收到后端二进制数据: ${data.byteLength} 字节`);
-    
-    // 查找匹配的元数据（使用最近的一个）
-    const entries = Array.from(this.pendingBinaryMetadata.entries());
-    if (entries.length === 0) {
-      console.warn('[FileHandler] 收到二进制数据但没有对应的元数据');
-      return;
-    }
-    
-    // 取最新的一个元数据
-    const [correlationId, metadata] = entries[entries.length - 1];
-    this.pendingBinaryMetadata.delete(correlationId);
-    
-    console.log(`[FileHandler] 匹配元数据: ${metadata.fileName}, correlationId: ${correlationId}`);
-    
-    // 找到对应的请求回调
-    const request = this.pendingFileRequests.get(correlationId);
-    if (request) {
-      clearTimeout(request.timeout);
-      this.pendingFileRequests.delete(correlationId);
-      request.resolve({ fileName: metadata.fileName, data });
-    } else {
-      console.warn(`[FileHandler] 未找到对应的文件请求: ${correlationId}`);
-    }
-  }
-
-  /**
-   * 处理文件发送错误
-   */
-  private handleFileSendError(message: WebSocketMessage<FileSendErrorPayload>): void {
-    const correlationId = message.correlationId!;
-    const { error, absolutePath } = message.payload;
-    
-    console.error(`[FileHandler] 后端发送文件失败: ${error}, 路径: ${absolutePath}`);
-    
-    // 找到对应的请求回调
-    const request = this.pendingFileRequests.get(correlationId);
-    if (request) {
-      clearTimeout(request.timeout);
-      this.pendingFileRequests.delete(correlationId);
-      request.reject(new Error(error));
-    }
-    
-    // 清理可能的待处理元数据
-    this.pendingBinaryMetadata.delete(correlationId);
-  }
-
-  /**
-   * 请求后端发送文件
-   * @param absolutePath 文件的绝对路径
-   * @param timeoutMs 超时时间（毫秒）
-   * @returns Promise<{ fileName: string; data: ArrayBuffer }>
-   */
-  public async requestFileFromBackend(
-    absolutePath: string,
-    timeoutMs: number = 30000
-  ): Promise<{ fileName: string; data: ArrayBuffer }> {
-    console.log(`[FileHandler] 请求后端文件: ${absolutePath}`);
-    
-    return new Promise((resolve, reject) => {
-      // 生成唯一的 correlationId
-      const correlationId = `file_request_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      
-      // 设置超时
-      const timeout = setTimeout(() => {
-        this.pendingFileRequests.delete(correlationId);
-        this.pendingBinaryMetadata.delete(correlationId);
-        reject(new Error(`请求文件超时: ${absolutePath}`));
-      }, timeoutMs) as unknown as number;
-      
-      // 存储请求回调
-      this.pendingFileRequests.set(correlationId, { resolve, reject, timeout });
-      
-      // 发送文件路径请求
-      const message: WebSocketMessage<FilePathRequestPayload> = {
-        type: MessageType.FILE_PATH_REQUEST,
-        correlationId,
-        payload: { absolutePath }
-      };
-      
-      const sent = this.client.send(message);
-      if (!sent) {
-        clearTimeout(timeout);
-        this.pendingFileRequests.delete(correlationId);
-        reject(new Error('发送文件请求失败'));
-      }
-    });
   }
 
   /**

@@ -21,6 +21,9 @@
  *   - 一张表说清全部形式：形式 / 适用场景 / 怎么写三列并列，取代此前
  *     「选型映射列表 + 类型行」两份重复表述——形态 → 组件的正向映射由
  *     「适用场景」列承担，模型不必在两处信息之间做对齐；
+ *   - 选型靠互斥而不是靠罗列：形近组件（flow / mermaid、bars / chart、steps /
+ *     timeline、cards / table）的「适用场景」写成互不重叠的表述，再由紧随其后的
+ *     <selection> 决策块给出一句话判定规则——每条规则只在两侧组件都启用时注入；
  *   - 事实优先：真实数据能用组件承载就用组件（组件能同时呈现规模、排序
  *     与趋势，比纯文字和 Markdown 表格更快被读懂，也更不容易看错行），
  *     但「优先」的前提是数据真实——所以同区并列交叉验证、来源标注、
@@ -29,6 +32,9 @@
  *     种、数据从哪来必须真实），参数语义、工具用法一律不重复工具描述；
  *   - 不教 legacy 围栏别名（echarts / stat-card）：别名只服务历史消息的
  *     可渲染性，教给模型只会让输出形态漂移；
+ *   - 条目组（steps / cards）只教一套语法，图标名清单由图标表派生（教出去 =
+ *     画得出）；教给模型的始终是最不易出错的标记模式写法（`[图标] 标题`，
+ *     声明 icon= 后写 `[] 标题`），解析器对「整段不写方括号」的偏差另行宽容；
  *   - 恒定性：同一输入产出逐字节相同（无时间戳 / 随机量），不影响
  *     system 前缀缓存命中。
  */
@@ -39,26 +45,32 @@ import {
   type RichComponentId,
   type RichComponentSpec,
 } from './registry';
+import { ITEM_ICON_NAMES } from './item-list-icons';
 
 /** 提示词分区外层标签（与历史版本一致，测试与文档按此定位） */
 const PROMPT_SECTION_TAG = 'rich-output-guidelines';
+/** 条目组语法小节标签（steps / cards 共用一段教学） */
+const ITEM_LIST_SECTION_TAG = 'item-list';
 
 /**
  * 单个组件的教学文案（键 = 组件 id）。
  *
  * - scenario：该组件适用的数据形态（表「适用场景」列）；
  * - usage：该组件怎么写（表「怎么写」列）；
+ * - usageAlone：同一文案在「它引用的兄弟组件未被启用」时的替代说法
+ *   （能力裁剪后不得引用一个模型学不到的名字）；
  * - example：完整示例（仅 chart：形状教学靠示例，散文规则次之）。
  */
 interface ComponentTeaching {
   scenario: string;
   usage: string;
+  usageAlone?: string;
   example?: string;
 }
 
 const TEACHING: Record<RichComponentId, ComponentTeaching> = {
   chart: {
-    scenario: '数值随时间变化、多项对比、占比构成',
+    scenario: '成组数值的图形呈现：时间趋势、多系列对比、占比构成（纯数值，不需要逐行文字结论）',
     usage:
       '列：第 1 列类目（首列是日期时间序时自动折线），其余列为数值列；' +
       '界面按数据形态自动选图型，需要指定时加可选字段 "kind"（bar/line/area/pie/scatter/radar/funnel/gauge/heatmap）',
@@ -72,6 +84,12 @@ const TEACHING: Record<RichComponentId, ComponentTeaching> = {
       '变化没有确切数据就整列省略或该行不写，禁止估算、禁止用 0 / "-" / "—" 占位；' +
       '最多 6 行：手上有 7 个及以上指标时，先删到最重要的 6 个，或整份改用 table——不要超限硬写，也不要拆成多条 stat',
   },
+  bars: {
+    scenario: '3~12 个指标各占一行、每个都要配一句结论（评分、占比、完成度、能力画像）',
+    usage:
+      '列：指标 / 数值 / 可选结论（显示在右侧，如「典型倾向」）/ 可选色调（good·info·warn·bad）；' +
+      '数值默认 100 为满格，其他量程加可选字段 "max"（如 "max":5）；最多 12 行，超出改用 table',
+  },
   table: {
     scenario: '多列数据，需要排序、数值右对齐或状态标注',
     usage:
@@ -79,7 +97,7 @@ const TEACHING: Record<RichComponentId, ComponentTeaching> = {
       '只有一两列或全是短文本时用普通 Markdown 表格',
   },
   timeline: {
-    scenario: '有先后顺序的步骤、事件、阶段推进',
+    scenario: '带状态 / 耗时、需要跟踪进度的步骤或事件（数据形态的执行记录）',
     usage: '列：步骤 / 动作 / 状态（完成·进行中·待办·失败）/ 耗时；状态列自动着色',
   },
   tree: {
@@ -94,14 +112,32 @@ const TEACHING: Record<RichComponentId, ComponentTeaching> = {
       '最多 12 条，超出改用 table',
   },
   diagram: {
-    scenario: '流程、依赖、因果、层级关系图',
+    scenario: '连线关系复杂的图：判断分支、多对多依赖、环路、因果链',
     usage: '直接写 Mermaid 语法，不包 JSON',
   },
   diff: {
     scenario: '代码差异对比',
     usage: '直接写 unified diff 语法，界面自动着色',
   },
+  steps: {
+    scenario: '讲解或指引类的步骤、逐条展开的要点（每条 = 标题 + 说明；带状态 / 耗时的进度用 timeline）',
+    usage: '每条以新行「[图标] 标题」开头，说明写在下一行；无边框的正文排版',
+  },
+  cards: {
+    scenario: '并列的方案、特性或选项（每条 = 标题 + 说明）',
+    usage: '写法同 steps；卡片容器，条目之间用分隔线隔开',
+    usageAlone: '每条以新行「[图标] 标题」开头，说明写在下一行；卡片容器，条目之间用分隔线隔开',
+  },
+  flow: {
+    scenario: '自上而下分层的流程或架构（每个节点有标题和一句话说明，可并排分支）',
+    usage: '一层一个节点块：首行标题、下一行说明，空行分层；并排、强调等写法见下方 flow 说明',
+  },
 };
+
+/** 条目组组件（steps / cards）：共用一套条目语法，教学文案合并成一段 */
+const ITEM_LIST_IDS: ReadonlySet<RichComponentId> = new Set<RichComponentId>(['steps', 'cards']);
+
+const isItemList = (spec: RichComponentSpec): boolean => ITEM_LIST_IDS.has(spec.id);
 
 // ==================== 覆盖性校验（模块加载期） ====================
 
@@ -133,8 +169,95 @@ function formLabelOf(spec: RichComponentSpec): string {
 function formRowsOf(selected: readonly RichComponentSpec[]): string[] {
   return selected.map(spec => {
     const teaching = TEACHING[spec.id];
-    return `| ${formLabelOf(spec)} | ${teaching.scenario} | ${teaching.usage} |`;
+    // 文案若引用了兄弟组件（cards 的「写法同 steps」），兄弟未被启用时改用自足说法
+    const usage =
+      spec.id === 'cards' && !selected.some(other => other.id === 'steps') && teaching.usageAlone
+        ? teaching.usageAlone
+        : teaching.usage;
+    return `| ${formLabelOf(spec)} | ${teaching.scenario} | ${usage} |`;
   });
+}
+
+/**
+ * 条目组语法小节（steps / cards 共用）：写法、可选写法、图标名清单。
+ * 图标名直接取自图标表（item-list-icons.ts）——教给模型的每个名字都必然可渲染。
+ */
+function itemListSectionLines(selected: readonly RichComponentSpec[]): string[] {
+  const names = selected.map(spec => spec.id).join(' / ');
+  const lines: string[] = [`<${ITEM_LIST_SECTION_TAG}>`];
+  lines.push(
+    `${names} 的条目写法${selected.length > 1 ? '（两者相同，只是外观不同）' : ''}：` +
+      '每条的首行是「[图标] 标题」，说明写在下一行（可以含 **粗体**、`代码` 和链接）；空行分段，条目之间空一行。',
+  );
+  // 规则一律写成「- 」开头的条目：不要让某一行规则长得像示例里的要点 / 缩进代码
+  lines.push('- 条目体里以「- 」开头的行渲染成要点，缩进 4 个空格的行渲染成代码。');
+  lines.push(
+    '- 可选写法：[图标:色调] 指定颜色（good / info / warn / bad / neutral），' +
+      '不写时只有 check、x、warning、info 这类状态图标自带颜色；[none] 表示该条不要图标。',
+  );
+  lines.push(
+    '- 围栏名后可加参数：numbered（自动编号，此时标题里不要再写序号）、' +
+      'icon=图标名（整组默认图标；声明后各条的方括号里可以留空，写成「[] 标题」）、' +
+      'tone=色调（整组默认色调）。',
+  );
+  lines.push('- 图标名只能从下面选，没有贴切的就用 [none]：');
+  lines.push(ITEM_ICON_NAMES.join(' '));
+  lines.push(`</${ITEM_LIST_SECTION_TAG}>`);
+  return lines;
+}
+
+/** 卡片式流程图的语法小节（按能力裁剪：flow 未启用时整段不注入） */
+function flowSectionLines(): string[] {
+  return [
+    '<flow>',
+    'flow 的写法：',
+    '- 空行分隔的每一块是一层，层与层之间自动连箭头；块的首行是节点标题，下一行是一句话说明。',
+    '- 同一层并排的节点之间写一行「||」；每层最多 3 个，并排节点里的说明要短。',
+    '- 标题前可加方括号前缀：[图标]、[图标:色调]、[none:色调]（只染底色、不配图标）、' +
+      '[plain]（无边框的纯文字节点）；色调取 good / info / warn / bad / neutral，' +
+      '只有结果、出口这类需要强调的节点才用。',
+    '- 说明下面的行是节点内容：用「|」分成左右两格；全是「[图标] 短标签」的行会自动排成小方块。',
+    '- 可选：两层之间写一行「--> 文字」给箭头加说明；末尾写「> 文字」是图注。',
+    '</flow>',
+  ];
+}
+
+/**
+ * 易混形式的选型规则。每条规则只在**两侧组件都已启用**时注入——裁剪后不得
+ * 引用一个模型学不到的名字。没有可注入的规则时返回空数组（整段不出现）。
+ */
+function selectionLines(
+  selected: readonly RichComponentSpec[],
+  itemListSpecs: readonly RichComponentSpec[],
+): string[] {
+  const on = (id: RichComponentId): boolean => selected.some(spec => spec.id === id);
+  const rules: string[] = [];
+
+  if (itemListSpecs.length > 0 && on('flow')) {
+    const names = itemListSpecs.map(spec => spec.id).join(' / ');
+    rules.push(
+      `- ${names} 与 flow：内容是用来「读」的（有长说明、要点、代码）用 ${names}；` +
+        '是用来「看结构」的（节点只有标题和一句话，重点是层次与流向）用 flow。',
+    );
+  }
+  if (on('flow') && on('diagram')) {
+    rules.push('- flow 与 mermaid：自上而下分层、每层 1~3 个节点用 flow；有判断分支、多对多连线、环路或跨层依赖用 mermaid。');
+  }
+  if (on('steps') && on('timeline')) {
+    rules.push('- steps 与 timeline：讲解怎么做用 steps；要呈现每一步的状态 / 耗时用 timeline。');
+  }
+  if (on('bars') && on('chart')) {
+    rules.push('- bars 与 chart：每个指标都要配一句文字结论用 bars；看趋势、多系列对比、占比用 chart。');
+  }
+  if (on('bars') && on('stat')) {
+    rules.push('- bars 与 stat：只有 2~6 个孤立数字用 stat；要按长度比较并逐行给结论用 bars。');
+  }
+  if (on('cards') && on('table')) {
+    rules.push('- cards 与 table：每条都是「标题 + 一两句说明」用 cards；多列原始数据用 table。');
+  }
+
+  if (rules.length === 0) return [];
+  return ['<selection>', '容易混淆时按这几条选：', ...rules, '</selection>'];
 }
 
 /**
@@ -163,6 +286,7 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
   const envelopeSpecs = selected.filter(spec => spec.form === 'envelope');
   const nativeSpecs = selected.filter(spec => spec.form === 'native');
   if (envelopeSpecs.length === 0 && nativeSpecs.length === 0) return '';
+  const itemListSpecs = selected.filter(isItemList);
 
   const lines: string[] = [];
   lines.push(`<${PROMPT_SECTION_TAG}>`);
@@ -211,8 +335,49 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
     lines.push(chartExample);
     lines.push('');
   }
+  // 条目组示例（steps / cards 共用一套语法，示例只出一份，按已启用的首个组件命名）
+  const itemListExample = itemListSpecs[0];
+  if (itemListExample) {
+    lines.push(`${itemListExample.id} 示例（照此形状写）：`);
+    lines.push('```' + itemListExample.id + ' numbered');
+    lines.push('[check] 标题写在这里');
+    lines.push('说明写在标题下一行。');
+    lines.push('- 要点一');
+    lines.push('- 要点二');
+    lines.push('');
+    lines.push('[shield] 第二条标题');
+    lines.push('说明。');
+    lines.push('```');
+    lines.push('');
+  }
+  // 卡片式流程图示例：把「分层 / 并排 / 前缀 / 内容行」四种形状各演示一次
+  if (selected.some(spec => spec.id === 'flow')) {
+    lines.push('flow 示例（照此形状写）：');
+    lines.push('```flow');
+    lines.push('[none:info] 用户请求');
+    lines.push('');
+    lines.push('鉴权与限流');
+    lines.push('校验令牌、配额与权限');
+    lines.push('- 令牌校验 | 配额检查');
+    lines.push('');
+    lines.push('[globe] 业务服务');
+    lines.push('||');
+    lines.push('[server] 数据服务');
+    lines.push('');
+    lines.push('[target:good] 返回结果');
+    lines.push('缓存命中则直接返回');
+    lines.push('```');
+    lines.push('');
+  }
   lines.push('</forms>');
   lines.push('');
+
+  // —— 选型：易混形式的判定规则（紧跟形式表；每条只在两侧组件都启用时出现）——
+  const selection = selectionLines(selected, itemListSpecs);
+  if (selection.length > 0) {
+    lines.push(...selection);
+    lines.push('');
+  }
 
   // —— 数据纪律：真实、复核、来源、口径 ——
   lines.push('<data-integrity>');
@@ -220,6 +385,14 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
     '- 组件里的每个数值都必须来自对话上下文、页面内容或工具返回结果，严禁编造；' +
       '无法确认的数据改用普通 Markdown 表格并注明来源；',
   );
+  if (selected.some(spec => spec.id === 'bars')) {
+    // 替代写法只提已启用的组件（条目组未启用时不能引用它）
+    const alternative = itemListSpecs.length > 0 ? `${itemListSpecs.map(spec => spec.id).join(' / ')} 或普通列表` : '普通列表';
+    lines.push(
+      '- bars 的数值同样要有依据：没有可核对的数值就不要估一个比例画成条，' +
+        `定性判断改用 ${alternative}表达；`,
+    );
+  }
   lines.push(
     '- 关键数字要复核：换一个独立来源（不同域名，或一手 vs 二手）再确认一次；' +
       '来源之间不一致时如实呈现分歧并降低置信度，不要挑一个数字当定论；',
@@ -251,9 +424,35 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
     lines.push('');
   }
 
+  // —— 条目组语法：写法 + 图标名清单（steps / cards 共用，按能力裁剪）——
+  if (itemListSpecs.length > 0) {
+    lines.push(...itemListSectionLines(itemListSpecs));
+    lines.push('');
+  }
+
+  // —— 卡片式流程图语法（按能力裁剪）——
+  if (selected.some(spec => spec.id === 'flow')) {
+    lines.push(...flowSectionLines());
+    lines.push('');
+  }
+
   // —— 使用纪律 ——
   lines.push('<discipline>');
   lines.push('- 单条回复的组件总数不超过 3 个；先用简短文字给出结论，再附组件；');
+  if (itemListSpecs.length > 0) {
+    lines.push(
+      '- ' +
+        itemListSpecs.map(spec => spec.id).join(' / ') +
+        ' 只用于每条都有「标题 + 说明」的要点或步骤，只有一句话的普通列表仍用 Markdown 列表；' +
+        '单条回复里合计不超过 6 个，不占上面 3 个组件的名额；',
+    );
+  }
+  if (selected.some(spec => spec.id === 'flow')) {
+    lines.push('- flow 不超过 8 层、每层不超过 3 个节点，节点说明控制在一句话；讲不清的图改用文字；');
+  }
+  if (selected.some(spec => spec.id === 'bars')) {
+    lines.push('- bars 最多 12 行：超出整份改用 table；');
+  }
   if (selected.some(spec => spec.id === 'stat')) {
     lines.push('- stat 最多 6 行：第 7 个指标起整份改用 table，不要拆成多条 stat；');
   }

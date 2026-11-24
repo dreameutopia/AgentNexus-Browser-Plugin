@@ -12,7 +12,9 @@
  *      模型输出中的 <script> / <img onerror> / <iframe> 一律转义为纯文本。
  *      「模型输出 → v-html」这条唯一的注入入口被从根上关闭。
  *   2. **页面中的 HTML 全部来自可信代码**：LaTeX（KaTeX）、代码高亮、Mermaid 容器、
- *      文件卡片、API 错误卡片——均由本模块生成或来自已转义/已校验的结构化数据。
+ *      文件卡片、API 错误卡片、富组件（统一信封 / diff / 条目组——模型文本一律经
+ *      行内 Markdown 规则或全量转义进入）——均由本模块生成或来自已转义/已校验的
+ *      结构化数据。
  *      因此无需再引入通用 HTML 消毒器（避免 style / MathML 白名单带来的复杂度与新风险）。
  *   3. **模型内容中的 URL 走协议校验**：markdown-it 内置 validateLink 拦截
  *      javascript: / vbscript: 等危险协议；链接统一 target="_blank" +
@@ -48,6 +50,8 @@ import {
   parseRichEnvelope,
   buildEnvelopeComponentBlock,
   buildDiffBlock,
+  buildItemListBlock,
+  buildFlowBlock,
 } from './rich-components';
 import { SHORT_ID_PATTERN } from '../../core/images/image-store';
 import { driverRegistry } from '../stream/driver-registry';
@@ -333,7 +337,7 @@ export interface RenderOptions {
   enableMarkdown?: boolean;
   enableCodeHighlight?: boolean;
   enableMermaid?: boolean;
-  /** 富内容组件围栏渲染开关（```component 信封 + legacy 直连名 + diff） */
+  /** 富内容组件围栏渲染开关（```component 信封 + legacy 直连名 + diff / steps / cards / flow） */
   enableRichCharts?: boolean;
   codeTheme?: string;
   workspaceChatId?: string;
@@ -370,7 +374,10 @@ export class MarkdownRenderer {
     //    与自定义容器嵌套产生的非法 HTML；同时不使用任何内联脚本 ──
     this.md.renderer.rules.fence = (tokens, idx) => {
       const token = tokens[idx];
-      const lang = (token.info || '').trim().split(/\s+/)[0] || '';
+      const info = (token.info || '').trim();
+      const lang = info.split(/\s+/)[0] || '';
+      // 语言名之后的部分是可选参数（如 ```steps numbered icon=check）
+      const infoTail = info.slice(lang.length).trim();
       const code = token.content;
 
       // ── 富内容围栏：注册表分发（语言名单单一事实源见 rich-components/registry.ts）──
@@ -378,7 +385,7 @@ export class MarkdownRenderer {
       //   1. ```component 统一信封（type 字段决定组件；chart 走骨架 + 异步派生，
       //      stat/table/timeline/tree/insight 渲染期同步产出可信 HTML）；
       //   2. legacy 直连名（echarts / stat-card 等，历史消息兼容）；
-      //   3. 原生 DSL 名（mermaid / plantuml / puml / diff）。
+      //   3. 原生 DSL 名（mermaid / plantuml / puml / diff / steps / cards / flow）。
       // 任何解析 / 校验失败都继续下落为普通代码块：源码可见、信息不丢。
       if (lang === COMPONENT_FENCE_LANG && this.richChartsEnabled) {
         const parsed = parseRichEnvelope(code);
@@ -411,36 +418,27 @@ export class MarkdownRenderer {
             if (statHtml !== null) return statHtml;
           } else if (spec.id === 'diff') {
             return buildDiffBlock(code);
+          } else if (spec.id === 'steps' || spec.id === 'cards') {
+            // 条目组（图标 + 标题 + 说明）：行级 DSL → 可信 HTML。条目里的行内
+            // Markdown 与缩进代码复用本渲染器的规则（链接加固 / 高亮 / 复制按钮
+            // 与正文同一来源）；没有任何可见条目时返回 null，继续下落为代码块
+            const listHtml = buildItemListBlock(code, {
+              layout: spec.id === 'cards' ? 'card' : 'plain',
+              info: infoTail,
+              renderInline: text => this.md.renderInline(text),
+              renderCode: (codeLang, codeText) => this.buildCodeBlock(codeLang, codeText),
+            });
+            if (listHtml !== null) return listHtml;
+          } else if (spec.id === 'flow') {
+            // 卡片式流程 / 分层图：行级 DSL → 可信 HTML（箭头与分叉线由宿主绘制）；
+            // 没有任何节点时返回 null，继续下落为代码块
+            const flowHtml = buildFlowBlock(code, { renderInline: text => this.md.renderInline(text) });
+            if (flowHtml !== null) return flowHtml;
           }
         }
       }
 
-      let codeHtml: string;
-      if (this.codeHighlightEnabled && lang && hljs.getLanguage(lang)) {
-        try {
-          const result = hljs.highlight(code, { language: lang, ignoreIllegals: true });
-          codeHtml = `<pre class="code-block"><code class="hljs language-${escapeHtml(lang)}">${result.value}</code></pre>`;
-        } catch {
-          codeHtml = `<pre class="code-block"><code class="hljs">${escapeHtml(code)}</code></pre>`;
-        }
-      } else {
-        codeHtml = `<pre class="code-block"><code class="hljs">${escapeHtml(code)}</code></pre>`;
-      }
-
-      const langLabel = lang ? lang.toUpperCase() : 'CODE';
-      const copyLabel = t('sidepanel.chat.copyLabel');
-      const copiedLabel = t('sidepanel.chat.copiedLabel');
-      return (
-        `<div class="code-block-wrapper">` +
-        `<div class="code-block-header">` +
-        `<span class="code-lang-label">${escapeHtml(langLabel)}</span>` +
-        `<button type="button" class="code-copy-btn"` +
-        ` data-copy-idle-label="${escapeHtml(copyLabel)}"` +
-        ` data-copy-done-label="${escapeHtml(copiedLabel)}">${escapeHtml(copyLabel)}</button>` +
-        `</div>` +
-        codeHtml +
-        `</div>\n`
-      );
+      return this.buildCodeBlock(lang, code);
     };
 
     // ── 链接：新标签页打开 + 切断 opener 引用（扩展页被导航走会丢失 sidepanel 上下文）──
@@ -567,6 +565,41 @@ export class MarkdownRenderer {
       console.warn('Markdown render error:', error);
       return escapeHtml(content ?? '');
     }
+  }
+
+  /**
+   * 普通代码块（语言标签 + 复制按钮 + 高亮）。两个调用方共用同一份产物：
+   *   - 围栏规则的兜底形态（非富组件语言，或富组件解析失败后的源码降级）；
+   *   - 条目组（```steps / ```cards）里缩进 4 空格的代码行——复制按钮走同一个
+   *     document 级委托（.code-copy-btn + .code-block-wrapper），与正文代码块行为一致。
+   */
+  private buildCodeBlock(lang: string, code: string): string {
+    let codeHtml: string;
+    if (this.codeHighlightEnabled && lang && hljs.getLanguage(lang)) {
+      try {
+        const result = hljs.highlight(code, { language: lang, ignoreIllegals: true });
+        codeHtml = `<pre class="code-block"><code class="hljs language-${escapeHtml(lang)}">${result.value}</code></pre>`;
+      } catch {
+        codeHtml = `<pre class="code-block"><code class="hljs">${escapeHtml(code)}</code></pre>`;
+      }
+    } else {
+      codeHtml = `<pre class="code-block"><code class="hljs">${escapeHtml(code)}</code></pre>`;
+    }
+
+    const langLabel = lang ? lang.toUpperCase() : 'CODE';
+    const copyLabel = t('sidepanel.chat.copyLabel');
+    const copiedLabel = t('sidepanel.chat.copiedLabel');
+    return (
+      `<div class="code-block-wrapper">` +
+      `<div class="code-block-header">` +
+      `<span class="code-lang-label">${escapeHtml(langLabel)}</span>` +
+      `<button type="button" class="code-copy-btn"` +
+      ` data-copy-idle-label="${escapeHtml(copyLabel)}"` +
+      ` data-copy-done-label="${escapeHtml(copiedLabel)}">${escapeHtml(copyLabel)}</button>` +
+      `</div>` +
+      codeHtml +
+      `</div>\n`
+    );
   }
 
   /**

@@ -1,4 +1,4 @@
-import { GuiError } from './gui-errors';
+import { ARGUMENT_RECOVERY, GuiError } from './gui-errors';
 /** One public contract: full screenshot-relative x/y, inclusive 0..1000. */
 export interface RelativePoint { x: number; y: number }
 export interface Viewport {
@@ -8,14 +8,61 @@ export interface Viewport {
 }
 export function finiteRange(value: unknown, name: string, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)
-    throw new GuiError('INVALID_ARGUMENT', `${name} must be a finite number in [${min}, ${max}]`, { field: name, min, max });
+    throw new GuiError('INVALID_ARGUMENT', `${name} must be a finite number in [${min}, ${max}]`,
+      { field: name, min, max, receivedType: typeof value, receivedValue: previewValue(value) },
+      ARGUMENT_RECOVERY,
+      `Send ${name} as a number between ${min} and ${max} (0..1000 normalized for coordinates, not raw pixels).`);
   return value;
 }
+/** 坐标参数的期望形态——描述、报错与 schema 共用同一句措辞，避免三处各说一套。 */
+export const POINT_EXPECTATION =
+  'object {x:number,y:number} in 0..1000 normalized screenshot coordinates';
+export const REGION_EXPECTATION =
+  'object {x:number,y:number,width:number,height:number} in 0..1000 normalized screenshot coordinates';
+
+function describeType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+/** 收到的值截断成可读预览——错误行要能让人看出「我到底发了什么」。 */
+function previewValue(value: unknown): string {
+  let text: string;
+  try { text = typeof value === 'string' ? value : JSON.stringify(value) ?? String(value); }
+  catch { text = String(value); }
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+}
+/**
+ * 弱函数调用模型常把嵌套对象（point/region）序列化成 JSON 字符串发过来。
+ * 这类调用意图明确、代价为零——解析后仍是同一份坐标，直接归一化即可；
+ * 解析不出 {x,y} 才按类型错误拒绝，并说清「收到的是什么、期望什么、怎么改」。
+ */
+export function coerceJsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+      return parsed as Record<string, unknown>;
+  } catch { /* 不是 JSON 对象——按类型错误处理 */ }
+  return undefined;
+}
 export function relativePoint(value: unknown): RelativePoint {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new GuiError('INVALID_ARGUMENT', 'point requires {x,y}');
-  if (Object.keys(value).some(k => k !== 'x' && k !== 'y')) throw new GuiError('INVALID_ARGUMENT', 'point accepts only x and y');
-  const p = value as RelativePoint;
-  return { x: finiteRange(p.x, 'x', 0, 1000), y: finiteRange(p.y, 'y', 0, 1000) };
+  const candidate = coerceJsonObject(value) ?? value;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate))
+    throw new GuiError('INVALID_ARGUMENT', `point must be ${POINT_EXPECTATION}; received ${describeType(value)}`,
+      { field: 'point', expected: POINT_EXPECTATION, receivedType: describeType(value), receivedValue: previewValue(value) },
+      ARGUMENT_RECOVERY,
+      'Send point as a JSON object, e.g. {"x":500,"y":500} — never as a JSON-encoded string.');
+  if (Object.keys(candidate).some(k => k !== 'x' && k !== 'y'))
+    throw new GuiError('INVALID_ARGUMENT', `point must be ${POINT_EXPECTATION}; received extra keys`,
+      { field: 'point', expected: POINT_EXPECTATION, receivedType: 'object',
+        receivedValue: Object.keys(candidate).join(', ') },
+      ARGUMENT_RECOVERY,
+      'Send point as {"x":<number>,"y":<number>} with no extra keys.');
+  const p = candidate as unknown as RelativePoint;
+  return { x: finiteRange(p.x, 'point.x', 0, 1000), y: finiteRange(p.y, 'point.y', 0, 1000) };
 }
 export function toViewport(value: unknown, viewport: Viewport): RelativePoint {
   const p = relativePoint(value);

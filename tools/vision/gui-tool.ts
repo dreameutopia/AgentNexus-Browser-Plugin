@@ -25,7 +25,7 @@ import {
   type ReadActionArgs,
   type ReadScrollArgs,
 } from "./read-actions";
-import { GuiError, guiFailure, DEFAULT_GUI_RECOVERY } from "./gui-errors";
+import { GuiError, guiFailure, ARGUMENT_RECOVERY, enrichArgumentError } from "./gui-errors";
 import { withGuiCancellation } from "./gui-cancellation";
 import {
   VISION_GUI_ACTIONS,
@@ -227,6 +227,8 @@ export function validateVisionGuiArgs(raw: unknown): {
       "INVALID_ARGUMENT",
       "vision_gui requires a supported action",
       { actions: VISION_GUI_ACTIONS },
+      ARGUMENT_RECOVERY,
+      'Call vision_gui with exactly one action, e.g. {"action":"click","screenshotId":"<latest id>","point":{"x":500,"y":500}}.',
     );
   const { action: _action, ...parameters } = raw as Record<string, unknown>;
   // Enforce the same action boundary advertised by the schema, including unknown fields.
@@ -240,25 +242,23 @@ export function validateVisionGuiArgs(raw: unknown): {
       "INVALID_ARGUMENT",
       `Unexpected parameter${rejected.length > 1 ? "s" : ""} for ${action}: ${rejected.join(", ")}. This action accepts: ${allowedFields.join(", ")}.`,
       { allowedFields, fields: rejected },
-      DEFAULT_GUI_RECOVERY,
+      ARGUMENT_RECOVERY,
       `Remove the rejected field${rejected.length > 1 ? "s" : ""} and send only the fields listed for action="${action}".`,
     );
-  if (action === "check")
-    return { action, parameters: validateCheckArgs(parameters) };
-  if (action === "zoom")
-    return { action, parameters: validateZoomArgs(parameters) };
-  if (action === "read")
-    return { action, parameters: validateReadActionArgs(parameters) };
-  if (action === "read_scroll")
-    return { action, parameters: validateReadScrollArgs(parameters) };
+  // 每条参数错误都必须内联「允许字段 + 期望形态 + 一句话修法」——
+  // 观察类校验器与手势校验器各自抛错，统一在这里补齐成同一口径。
   try {
+    if (action === "check")
+      return { action, parameters: validateCheckArgs(parameters) };
+    if (action === "zoom")
+      return { action, parameters: validateZoomArgs(parameters) };
+    if (action === "read")
+      return { action, parameters: validateReadActionArgs(parameters) };
+    if (action === "read_scroll")
+      return { action, parameters: validateReadScrollArgs(parameters) };
     validateGuiArgs(action, parameters as unknown as GuiParameters);
   } catch (error) {
-    if (error instanceof GuiError) throw error;
-    throw new GuiError(
-      "INVALID_ARGUMENT",
-      error instanceof Error ? error.message : String(error),
-    );
+    throw enrichArgumentError(error, allowedFields, action);
   }
   return {
     action,

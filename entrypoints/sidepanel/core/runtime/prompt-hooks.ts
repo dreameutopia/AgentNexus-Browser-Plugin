@@ -30,6 +30,10 @@ import {
   BROWSER_INPUT_TOOL_ID,
   BROWSER_INPUT_SYSTEM_PROMPT_SECTION,
 } from '@/tools/browser/input-contract';
+import {
+  BROWSER_UPLOAD_TOOL_ID,
+  BROWSER_UPLOAD_SYSTEM_PROMPT_SECTION,
+} from '@/tools/browser/upload-contract';
 import { toolRegistry } from '@/tools/registry';
 
 export interface PromptHookContext {
@@ -120,11 +124,29 @@ const browserInputHook: SystemPromptHook = {
   },
 };
 
+/**
+ * 网页上传规程钩子：工具面包含 browser_upload 即注入 <browser-upload> 分区。
+ * 与 browser_input 同理：没有该工具的会话注入规程，只会让模型去找不存在的工具；
+ * 分区承载「装载成功 ≠ 业务接收」等行动级事实，须随工具面而非全局注入。
+ */
+const browserUploadHook: SystemPromptHook = {
+  id: 'browser-upload',
+  placement: 'before-agent-instructions',
+  sectionTag: 'browser-upload',
+  select(context) {
+    if (!context.toolIds.includes(BROWSER_UPLOAD_TOOL_ID)) return null;
+    if (!toolRegistry.get(BROWSER_UPLOAD_TOOL_ID)) return null;
+    if (hasSelfContainedSection(context.agentSystem, this.sectionTag)) return null;
+    return BROWSER_UPLOAD_SYSTEM_PROMPT_SECTION;
+  },
+};
+
 /** 钩子注册表：新增条件注入按此模式追加即可（保持分区自治语义）。 */
 export const SYSTEM_PROMPT_HOOKS: readonly SystemPromptHook[] = [
   visionGuiHook,
   pythonScriptingHook,
   browserInputHook,
+  browserUploadHook,
 ];
 
 export interface PromptInjection {

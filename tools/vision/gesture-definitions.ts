@@ -21,7 +21,7 @@ const point = {
   },
   required: ["x", "y"],
   description:
-    "Point relative to entire latest screenshot, x from left, y from top; 0..1000 normalized (convert from pixels by dividing by image width/height × 1000), NOT raw pixels, no scroll offsets.",
+    "Point relative to entire latest screenshot, x from left, y from top; 0..1000 normalized (convert from pixels by dividing by image width/height × 1000), NOT raw pixels, no scroll offsets. Send it as a JSON object {\"x\":<number>,\"y\":<number>} — never as a JSON-encoded string.",
 };
 const modifiers = {
   type: "array",

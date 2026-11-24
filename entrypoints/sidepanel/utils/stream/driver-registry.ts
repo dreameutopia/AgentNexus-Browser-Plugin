@@ -123,7 +123,8 @@ export const driverRegistry = new DriverRegistry();
 driverRegistry.register({
   id: 'openai',
   meta: {
-    label: 'OpenAI',
+    // 与 openai-responses 是两个独立协议：展示名必须成对可区分（不许一个叫 OpenAI 一个叫 Responses）
+    label: 'OpenAI Chat Completions',
     value: 'openai',
     icon: '/ai/chatgpt.png',
     urlPlaceholder: 'sidepanel.apiConfig.urlPlaceholderOpenai',

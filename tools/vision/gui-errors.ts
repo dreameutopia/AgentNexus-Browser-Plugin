@@ -11,13 +11,27 @@ export const DEFAULT_GUI_RECOVERY =
 export const DEFAULT_ARGUMENT_HINT =
   'Fix the rejected field and call the tool again with only the fields listed for that action.';
 
+/** 参数错误的恢复建议：页面状态没有变化——重拍截图修不了参数，只会白耗一轮。 */
+export const ARGUMENT_RECOVERY =
+  'The page state is unchanged: fix the rejected argument as the message says and call the tool again. A new screenshot is not required and will not help.';
+
 export class GuiError extends Error {
-  constructor(public readonly code: GuiErrorCode, message: string,
-    public readonly details: Record<string, unknown> = {},
-    public readonly recovery = DEFAULT_GUI_RECOVERY,
-    /** 一句话修复指引：告诉调用方下一次调用应该怎么改。 */
-    public readonly hint?: string) {
+  readonly code: GuiErrorCode;
+  readonly details: Record<string, unknown>;
+  readonly recovery: string;
+  readonly hint?: string;
+  constructor(code: GuiErrorCode, message: string,
+    details: Record<string, unknown> = {},
+    recovery?: string,
+    hint?: string) {
     super(message); this.name = 'GuiError';
+    this.code = code;
+    this.details = details;
+    // 参数错误的默认恢复建议必须指向"改参数"而不是"重拍截图"——
+    // 曾经把「Capture a fresh screenshot」当成所有错误的通用建议，
+    // 模型在参数类型错误上照着换新截图重发同一条坏参数，死循环而不得其解。
+    this.recovery = recovery ?? (code === 'INVALID_ARGUMENT' ? ARGUMENT_RECOVERY : DEFAULT_GUI_RECOVERY);
+    this.hint = hint;
   }
 }
 
@@ -31,13 +45,50 @@ function summarizeDetails(details: Record<string, unknown>): string {
       : undefined;
   const allowed = list(details.allowedFields);
   if (allowed) parts.push(`allowed fields: ${allowed}`);
+  const actions = list(details.actions);
+  if (actions) parts.push(`supported actions: ${actions}`);
   const fields = list(details.fields);
   if (fields) parts.push(`rejected fields: ${fields}`);
   if (typeof details.argIndex === 'number') parts.push(`arg index: ${details.argIndex}`);
   if (typeof details.argPath === 'string') parts.push(`at ${details.argPath}`);
   if (typeof details.operation === 'string') parts.push(`operation: ${details.operation}`);
   if (typeof details.reason === 'string') parts.push(`reason: ${details.reason}`);
+  // 字段级诊断：模型要能一眼看出「哪个字段、期望什么、实际收到什么」，
+  // 否则它会把类型错误误读成数值/单位问题（实测：把 point 传成 JSON 字符串后，
+  // 连续三次把 59 改成 59.0 重试，越改越偏）。
+  if (typeof details.field === 'string') parts.push(`field: ${details.field}`);
+  if (typeof details.expected === 'string') parts.push(`expected: ${details.expected}`);
+  if (typeof details.receivedType === 'string') parts.push(`received: ${details.receivedType}`);
+  if (typeof details.receivedValue === 'string') parts.push(`received value: ${details.receivedValue}`);
+  if (typeof details.min === 'number' && typeof details.max === 'number')
+    parts.push(`allowed range: [${details.min}, ${details.max}]`);
   return parts.length ? ` (${parts.join('; ')})` : '';
+}
+
+/**
+ * 把参数类失败补齐成「只看 error 一行就能自我纠正」的形态。
+ *
+ * 契约（README「可分析的错误结果」与 vision_gui 提示词共同承诺）：
+ * 每条 INVALID_ARGUMENT 都要内联——允许字段、被拒字段/期望形态、一句话修法。
+ * 分散在各校验函数里的旧抛法（裸 Error、无 details 的 GuiError）都从这里补齐，
+ * 避免「模型看得见错误、看不见怎么改」。
+ */
+export function enrichArgumentError(
+  error: unknown,
+  allowedFields: readonly string[],
+  action?: string,
+): GuiError {
+  if (error instanceof GuiError && error.code !== 'INVALID_ARGUMENT') return error;
+  const base = error instanceof Error ? error.message : String(error);
+  const details = error instanceof GuiError ? error.details : {};
+  const hint = error instanceof GuiError ? error.hint : undefined;
+  return new GuiError(
+    'INVALID_ARGUMENT',
+    base,
+    { ...details, allowedFields: details.allowedFields ?? [...allowedFields] },
+    ARGUMENT_RECOVERY,
+    hint ?? `Fix the rejected value as the message says, then resend the call${action ? ` for action="${action}"` : ''} with the same fields.`,
+  );
 }
 
 /** A failed dispatch can have side effects. Never label an interaction safe to retry. */

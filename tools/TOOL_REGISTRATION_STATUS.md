@@ -121,6 +121,30 @@ registerAllTools()                      (tools/index.ts)
   （气泡在浏览器 UI 层、不在页面 DOM，任何 DOM 观察工具都看不到，脚本因此永不 settle）。
   读取在离屏文档不可靠（无焦点），由持有焦点的扩展页面上下文承担。
   `browser_input` 不在插件公开宿主工具表内（属页面操作，非插件可申请的能力）。
+- **网页上传统一为 `browser_upload`（默认注入的核心工具）**：
+  action = scan（一键盘点全页上传面：隐藏 file input / 拖拽区 / 选择文件按钮，
+  跨全部可注入 frame，每处上传面一行；分页契约与 `browser_observe` 同源——
+  snapshotId 冻结、QUERY_MISMATCH、STALE_SNAPSHOT、交付前引用二次校验——但
+  二次校验只核对**引用身份**，不按可见性判死：隐藏 file input 是上传控件的常态
+  形态）/ set_files（工作区文件装载，三级阶梯，前一级前置不满足才降级）：
+  ① 原生直达——目标已是 file input：字节经下载目录临时文件（`agentnexus-upload/`，
+  装载后立即删除）交给 CDP `DOM.setFileInputFiles`，事件可信；子 frame 按 URL 链
+  唯一映射，影子树（含封闭影子根，经 CDP DOM 域深搜）均可直达；
+  ② 原生诱导——目标是按钮/可点击壳且暂无 input：拦截文件选择器 → **可信点击**
+  （带用户激活，合成点击打不开选择器）→ 页面自己打开的 input 由
+  `Page.fileChooserOpened` 直接给出 → 代填；没有选择器时按「点击前后差分」认领
+  新出现的 input；
+  ③ 注入回退——字节分块注入页面组装 File（input 赋值先回读再派发事件 / 拖放
+  序列），事件为合成。`confirm=true`（隐私敏感）固定走 ③：文件只在内存里传递、
+  不写入下载目录。无传输大小上限——受工作区单文件 128MB 存储上限约束。
+  承接原 `browser_interact(set_files)` 与 `file_upload_getter`（二者已从注册表
+  删除：前者动作面移除，后者返回 CSS 选择器与 elementId 凭证体系不兼容）。
+  数据出境走 `requiresConfirm` + `requiresConfirmActions: ['set_files']`
+  （前者是语义级审批的总开关，后者只把 confirm 的适用面收窄到 set_files；scan
+  纯盘点不拦）。与 `browser_input` 同边界：不在插件公开宿主工具表、不进场景
+  预设（默认注入已覆盖）。机制、实测浏览器事实与边界见
+  `docs/browser-upload-channels.md`；真实浏览器探针：
+  `npm run test:upload-browser`、`npm run test:upload-staging-browser`。
 - **DOM 引用不再强制要求 frameId**：ElementId 的随机文档标识段**每 frame 独立生成**，
   唯一确定归属 → 省略 frameId 时按 ElementId 自动定位（宿主侧索引命中即用，
   未命中则全 frame 只读探测）。显式传入则直接采信。`browser_interact` 与
@@ -132,13 +156,13 @@ registerAllTools()                      (tools/index.ts)
   与磁盘目录不必一一对应（如 `browser_interact` 属 `browser`、`python_run` 属 `code`）；
   文档表格按运行期分类记录，由测试强制对齐。
 
-## 三、分类清单（截至本次核对，共 56 个；`generic_wait` 已删除，由 `browser_wait` 取代）
+## 三、分类清单（截至本次核对，共 55 个；`generic_wait` 已删除，由 `browser_wait` 取代；`file_uploader`、`file_upload_getter` 已删除，网页上传由默认注入的 `browser_upload`（scan + set_files）承接）
 
 | 分类 | 数量 | 工具名 |
 | --- | --- | --- |
-| automation | 8 | `ai_action`、`ai_locate`、`check_restricted_url`、`extract_data`、`file_upload_getter`、`file_uploader`、`formFiller`、`xiaozhi_config` |
+| automation | 6 | `ai_action`、`ai_locate`、`check_restricted_url`、`extract_data`、`formFiller`、`xiaozhi_config` |
 | base | 2 | `task-result`、`task-submit` |
-| browser | 26 | `browser_clean_page`、`browser_console`、`browser_dom_explore`、`browser_download_click`、`browser_downloads`、`browser_extract_data`、`browser_get_page_html`、`browser_get_page_info`、`browser_get_page_text`、`browser_history_bookmarks`、`browser_input`、`browser_interact`、`browser_media_control`、`browser_navigation`、`browser_network_capture`、`browser_network_request`、`browser_observe`、`browser_page_exec`、`browser_page_http`、`browser_page_ops`、`browser_resources`、`browser_send_command_to_inject_script`、`browser_tabs`、`browser_vector_search`、`browser_wait`、`read_website` |
+| browser | 27 | `browser_clean_page`、`browser_console`、`browser_dom_explore`、`browser_download_click`、`browser_downloads`、`browser_extract_data`、`browser_get_page_html`、`browser_get_page_info`、`browser_get_page_text`、`browser_history_bookmarks`、`browser_input`、`browser_interact`、`browser_media_control`、`browser_navigation`、`browser_network_capture`、`browser_network_request`、`browser_observe`、`browser_page_exec`、`browser_page_http`、`browser_page_ops`、`browser_resources`、`browser_send_command_to_inject_script`、`browser_tabs`、`browser_upload`、`browser_vector_search`、`browser_wait`、`read_website` |
 | code | 3 | `js_run`、`mermaid_renderer`、`python_run` |
 | data | 1 | `data_ref_tool` |
 | excalidraw | 3 | `draw_on_canvas`、`excalidraw_tool`、`setup_excalidraw_canvas` |

@@ -158,10 +158,18 @@ export type ReferenceDocument = Document & {
   __agentNexusReferences?: ElementReferenceRegistry;
 };
 
-/** A read-only second pass, in the same isolated world as scan and action. */
+/**
+ * A read-only second pass, in the same isolated world as scan and action.
+ *
+ * `requireActionable=false` 只豁免「禁用/失效」闸门；`requireRendered=false` 才豁免
+ * 「已渲染 + 有面积」闸门。两者分开设参是因为调用方的诉求不同：盘点类工具
+ * （browser_upload scan）要确认的是「引用仍指向同一个节点」，隐藏的 file input
+ * 是上传控件的**常态形态**，按可见性判死会让整页盘点恒定失败。
+ */
 export function validateElementReferences(
   ids: string[],
   requireActionable = true,
+  requireRendered = true,
 ): {
   fingerprint: string;
   valid: boolean;
@@ -184,7 +192,16 @@ export function validateElementReferences(
       const rect = node.getBoundingClientRect();
       const rendered = registry?.isRendered ? registry.isRendered(node) : style.display !== 'none';
       const actionable = !requireActionable || (!current?.states.disabled && !node.matches(':disabled') && !node.closest('[inert],[aria-disabled="true"],[data-disabled]:not([data-disabled="false"])'));
-      if (!rendered || style.visibility === 'hidden' || style.visibility === 'collapse' || Number.parseFloat(style.opacity) < 0.1 || rect.width < 1 || rect.height < 1 || !actionable) {
+      // 「已渲染且有面积」闸门。opacity 用 `!(x < 0.1)` 而不是 `x >= 0.1`：
+      // 取不到数值（NaN）时按不透明处理——与引入该参数前的判定逐位等价。
+      const renderedWithArea =
+        rendered &&
+        style.visibility !== 'hidden' &&
+        style.visibility !== 'collapse' &&
+        !(Number.parseFloat(style.opacity) < 0.1) &&
+        rect.width >= 1 &&
+        rect.height >= 1;
+      if ((requireRendered && !renderedWithArea) || !actionable) {
         invalidElementIds.push(elementId);
         continue;
       }

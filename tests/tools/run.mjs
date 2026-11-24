@@ -76,8 +76,9 @@ try {
       '.otf': 'empty',
       '.eot': 'empty',
     },
-    // jsdom 含原生 require 动态引用，打包会破坏——保持外部依赖由 Node 运行时解析
-    external: ['jsdom'],
+    // jsdom / typescript 含原生 require 动态引用，打包会破坏——保持外部依赖由 Node 运行时解析
+    // （typescript 供注入荷载自包含审计使用，见 injected-payload-audit.ts）
+    external: ['jsdom', 'typescript'],
     plugins: [importMetaGlobShim],
     absWorkingDir: root,
   });

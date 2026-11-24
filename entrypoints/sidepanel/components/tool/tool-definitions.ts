@@ -32,33 +32,6 @@ export const categories: ToolCategory[] = [
     icon: '🤖',
     tools: [
       {
-        name: 'file_upload_getter',
-        description: '获取页面中的文件上传框元素',
-        category: 'automation',
-        version: '1.0.0',
-        parameters: {},
-        required: []
-      },
-      {
-        name: 'file_uploader',
-        description: '上传文件到指定的文件上传框',
-        category: 'automation',
-        version: '1.0.0',
-        parameters: {
-          selector: {
-            type: 'string',
-            description: '文件上传框的CSS选择器',
-            placeholder: 'input[type="file"]'
-          },
-          filePath: {
-            type: 'string',
-            description: '要上传的文件路径',
-            placeholder: 'C:\\path\\to\\file.jpg'
-          }
-        },
-        required: ['selector', 'filePath']
-      },
-      {
         name: 'ai_locate',
         description: '使用AI视觉能力根据描述定位页面元素',
         category: 'automation',
@@ -464,6 +437,61 @@ export const categories: ToolCategory[] = [
             type: 'boolean',
             description: '仅 type：插入前先全选退格清空当前编辑器',
             default: false
+          }
+        },
+        required: ['action']
+      },
+      {
+        name: 'browser_upload',
+        description: '网页文件上传：scan 盘点上传控件凭证 / set_files 从会话工作区装载文件（浏览器原生通道优先，自动回退注入）',
+        category: 'browser',
+        version: '2.0.0',
+        parameters: {
+          action: {
+            type: 'string',
+            description: 'scan=一键盘点全页上传控件并返回 elementId 凭证（snapshotId+nextPage 分页） / set_files=把工作区文件装进指定凭证（原生通道：真实文件 + 可信事件）',
+            enum: ['scan', 'set_files']
+          },
+          elementId: {
+            type: 'string',
+            description: '仅 set_files：scan 返回的 elementId 凭证',
+            placeholder: 'anx:<tabId>:<nonce>:<n>'
+          },
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '仅 set_files：工作区相对路径清单（1-5 个，如 inputs/简历.pdf）',
+            placeholder: 'inputs/简历.pdf'
+          },
+          description: {
+            type: 'string',
+            description: '仅 set_files：具体目标与操作意图',
+            placeholder: '把简历上传到招聘网站的附件栏'
+          },
+          confirm: {
+            type: 'boolean',
+            description: '仅 set_files：隐私文件请求用户审批；审批通过后文件只在内存中传递、不写入磁盘'
+          },
+          frameId: {
+            type: 'integer',
+            description: 'scan=限定只扫该 frame / set_files=凭证所在 frame（可省略，按 elementId 自动定位）'
+          },
+          regex: {
+            type: 'string',
+            description: '仅 scan：按控件描述文本过滤（大小写不敏感）',
+            placeholder: '简历|附件'
+          },
+          pageSize: {
+            type: 'integer',
+            description: '仅 scan：每页条数（默认 40，上限 40）'
+          },
+          snapshotId: {
+            type: 'string',
+            description: '仅 scan：续读上次返回的冻结快照'
+          },
+          page: {
+            type: 'integer',
+            description: '仅 scan：快照页码（与 snapshotId 连用，续读传返回的 nextPage）'
           }
         },
         required: ['action']

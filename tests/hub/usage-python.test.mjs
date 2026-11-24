@@ -136,7 +136,7 @@ export function onSkillsChange(){ return () => {}; } export function getSkillByI
         // 协议驱动注册表：仅保留展示名
         api.onResolve({ filter: /stream[\\/]driver-registry$/ }, args => ({ path: 'driver-registry-stub', namespace: 'driver-registry' }));
         api.onLoad({ filter: /.*/, namespace: 'driver-registry' }, () => ({
-          contents: `const LABELS={openai:'OpenAI',anthropic:'Anthropic',gemini:'Gemini'};
+          contents: `const LABELS={openai:'OpenAI Chat Completions',anthropic:'Anthropic',gemini:'Gemini'};
 export const driverRegistry={ tryGet(id){ return LABELS[id]?{meta:{label:LABELS[id]}}:undefined; } };`,
         }));
         // Pyodide 全家桶：模拟已就绪环境 + 可推送状态

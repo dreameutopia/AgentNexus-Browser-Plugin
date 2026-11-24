@@ -13,7 +13,7 @@
 
 import { z } from 'zod';
 import { escapeHtml } from './html-escape';
-import { t } from '@/utils/i18n/core';
+import { buildComponentSaveAction } from './rich-components/component-actions';
 
 /** 围栏源码最大字符数（超出直接判失败，防异常巨型输出拖慢渲染） */
 const MAX_SOURCE_CHARS = 8_000;
@@ -98,16 +98,9 @@ export function buildStatCardBlock(code: string): string | null {
   if (!result.success) return null;
   const data: StatCardData = result.data;
 
-  const saveIdle = escapeHtml(t('sidepanel.chat.saveImageLabel'));
-  const saveDone = escapeHtml(t('sidepanel.chat.saveImageDoneLabel'));
   const parts: string[] = ['<div class="stat-card-block">'];
-  // 头部动作与信封 stat 一致：单个「保存」按钮（component-image-save 委托）
-  parts.push(
-    `<div class="component-block-actions">` +
-      `<button type="button" class="code-copy-btn component-save-btn"` +
-      ` data-save-idle-label="${saveIdle}" data-save-done-label="${saveDone}">${saveIdle}</button>` +
-      `</div>`,
-  );
+  // 头部动作与信封 stat 一致：单个「保存」悬浮标（component-image-save 委托）
+  parts.push(buildComponentSaveAction());
   if (data.title) {
     parts.push(`<div class="stat-card-block-title">${escapeHtml(data.title)}</div>`);
   }

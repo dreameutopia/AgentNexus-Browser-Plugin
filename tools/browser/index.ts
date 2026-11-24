@@ -2,6 +2,7 @@ import { NetworkObserverTool } from './network-observer';
 import { BrowserObserveTool } from './observe';
 import { browserInteractTool } from './interact';
 import { browserInputTool } from './input-tool';
+import { browserUploadTool } from './upload-tool';
 /**
  * 浏览器工具集合
  * 提供 Chrome 浏览器的底层操作能力
@@ -45,6 +46,8 @@ function createBrowserTools() {
     browserInteractTool,
     // 快捷键与剪贴板（默认注入的核心工具：可信按键 + 扩展侧剪贴板通道）
     browserInputTool,
+    // 网页文件上传（默认注入的核心工具：scan 盘点凭证 + set_files 双通道装载）
+    browserUploadTool,
 
     // Capture tools
     consoleTool,
@@ -64,7 +67,7 @@ function createBrowserTools() {
     pageCleanTool,
     domExploreTool,
 
-    // 历史与书签统一工具（检索/打开/增删改/最近/最常访问/文件夹结构）
+    // 历史与书签统一工具（检索/打开/增删改/最近访问/最常访问/文件夹结构）
     browserHistoryBookmarksTool,
 
     // 下载与资源工具（浏览器下载管理器 + 页面资源嗅探/下载/拦截捕获）
@@ -104,6 +107,9 @@ export * from './observe';
 export * from './interact';
 export * from './input-tool';
 export * from './input-contract';
+export * from './upload-tool';
+export * from './upload-contract';
+export * from './upload-native';
 export * from './clipboard-protocol';
 export * from './network-observer';
 export * from './capture';

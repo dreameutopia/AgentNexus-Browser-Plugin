@@ -319,15 +319,19 @@ await import('../../tools/document').then(({ registerDocumentTools }) => registe
   //（list/windows/wait）一律保守，工具 metadata 绝不可标 true。
   for (const id of ['web_search', 'platform_search', 'browser_interact', 'browser_navigation',
     'browser_tabs', 'browser_page_exec', 'screenshot',
-    'vision_gui', 'ocr', 'extract_data', 'ai_locate', 'browser_console', 'file_uploader', 'browser_get_page_html',
+    'vision_gui', 'ocr', 'extract_data', 'ai_locate', 'browser_console', 'browser_get_page_html',
     // browser_input 会派发可信按键并改写剪贴板/页面内容（粘贴真实发生），
     // 截图身份与页面像素都可能随之变化 → 必须保守重拍。
-    'browser_input']) {
+    'browser_input',
+    // browser_upload 装载文件会推进页面状态（上传进度/文件名回显）→ 同理保守。
+    'browser_upload']) {
     check(toolRegistry.getTool(id)?.metadata.noVisionRecapture !== true, `工具 ${id} 保持保守重拍（未豁免）`);
   }
   // 合并迁移防回潮：被并入 browser_navigation / browser_tabs / browser_history_bookmarks
   // / browser_resources / browser_downloads / browser_get_page_html 的旧工具名
-  // 绝不得重新出现在注册表（旧名调用会绕过新参数矩阵并产生漂移）
+  // 绝不得重新出现在注册表（旧名调用会绕过新参数矩阵并产生漂移）；
+  // file_uploader / file_upload_getter 同理：上传能力已由 browser_upload
+  // （scan + set_files）统一承接，旧名复活 = 双上传入口与后端取文件链路回潮
   for (const id of ['browser_navigate', 'browser_go_back_or_forward', 'wait_page_load',
     'browser_get_all_tabs', 'browser_switch_tab', 'browser_close_tab', 'browser_close_tabs',
     'browser_create_tab', 'browser_window',
@@ -338,7 +342,8 @@ await import('../../tools/document').then(({ registerDocumentTools }) => registe
     'start_download_interception', 'stop_download_interception',
     'list_captured_files', 'get_captured_file_by_id', 'clear_captured_files',
     'get_downloads_status', 'page-source',
-    'browser_scroll', 'browser_wait_for_element']) {
+    'browser_scroll', 'browser_wait_for_element',
+    'file_uploader', 'file_upload_getter']) {
     check(toolRegistry.getTool(id) === undefined, `旧工具 ${id} 已删除（并入统一工具后不得回潮）`);
   }
   // 未声明字段的存在性防御：字段缺省（undefined）即为 false 语义
@@ -1004,6 +1009,8 @@ const { testTextAutomation } = await import('./text-automation.test');
 await testTextAutomation(check, eq);
 const { testBrowserInput } = await import('./browser-input.test');
 await testBrowserInput(check, eq);
+const { testBrowserUpload } = await import('./browser-upload.test');
+await testBrowserUpload(check, eq);
 
 // ==================== 8. 注入荷载：序列化自包含 + 真实 DOM 行为 ====================
 
@@ -1290,7 +1297,7 @@ await testBrowserInput(check, eq);
       envC.restore();
     }
 
-    // —— set_files 装载协议：字节分块 → commit 组装 → input.files 回读校验 ——
+    // —— set_files 装载荷载（注入通道）：字节分块暂存 → commit 组装/赋值/回读 → 缓冲清理 ——
     const { setFileInputPayload } = await import('../../tools/browser/set-file-input-payload');
     const serializedSetFiles = (0, eval)(`(${setFileInputPayload.toString()})`) as typeof setFileInputPayload;
     check(typeof serializedSetFiles === 'function', 'set_files 荷载序列化后可求值为函数');
@@ -1305,6 +1312,7 @@ await testBrowserInput(check, eq);
         // 捕获赋值并回读，FileList 面用数组冒充（payload 只做 Array.from）
         class FakeDataTransfer {
           items: { add: (file: File) => void };
+          dropEffect?: string;
           private list: File[] = [];
           constructor() {
             this.items = { add: (file: File) => { this.list.push(file); } };
@@ -1321,44 +1329,132 @@ await testBrowserInput(check, eq);
           get: () => captured.current,
           set: (value: File[]) => { captured.current = value; },
         });
-        const id = (envS.doc as any).__agentNexusReferences.register(input);
+        const fired: string[] = [];
+        for (const type of ['input', 'change']) input.addEventListener(type, () => fired.push(type));
+        const registryS = (envS.doc as any).__agentNexusReferences;
+        const id = registryS.register(input);
         const payloadBytes = new TextEncoder().encode('resume-bytes');
         const b64 = Buffer.from(payloadBytes).toString('base64');
+        const spec = [{ name: 'resume.pdf', size: payloadBytes.length, mime: 'application/pdf' }];
 
         // 1) 完整链路：append → commit → 回读一致 + 缓冲清理
-        let r: any = serializedSetFiles('append', 'tok1', 0, b64, id, []);
+        let r: any = serializedSetFiles('append', 'tok-0001', 0, b64, id, []);
         eq(r.success, true, 'append 暂存字节成功', r);
-        r = serializedSetFiles('commit', 'tok1', 0, '', id, [
-          { name: 'resume.pdf', size: payloadBytes.length, mime: 'application/pdf' },
-        ]);
+        eq(r.bytes, payloadBytes.length, 'append 回报已解码的字节数', r);
+        r = serializedSetFiles('commit', 'tok-0001', 0, '', id, spec);
         eq(r.success, true, 'commit 装载成功并回读一致', r);
         eq(r.outcome, 'files_set', 'outcome 标记 files_set');
+        eq(r.readback, 'matched', '回读一致时 readback=matched');
         eq(captured.current?.length, 1, 'input.files 收到 1 个文件');
         eq(captured.current?.[0]?.name, 'resume.pdf', '文件名透传');
         eq(captured.current?.[0]?.size, payloadBytes.length, '文件字节数一致');
+        eq(captured.current?.[0]?.type, 'application/pdf', 'MIME 透传');
+        eq(JSON.stringify(fired), JSON.stringify(['input', 'change']), 'input/change 各派发一次');
         const buffers = (envS.doc.defaultView as any).__anxUploadBuffers;
         check(!buffers || !Object.keys(buffers).length, 'commit 后页面侧缓冲已清理');
 
-        // 2) 目标与状态防御
-        r = serializedSetFiles('commit', 'missing', 0, '', 'anx:0:deadbeef:1', [{ name: 'a', size: 1, mime: '' }]);
+        // 2) 目标与状态防御（暂存标识 8-64 位合法 token；载荷自身的每个错误
+        //    分支都发生在触碰目标之前：input.files 与事件计数保持不变）
+        const eventsBefore = fired.length;
+        const filesBefore = captured.current;
+        r = serializedSetFiles('commit', 'tok-0002', 0, '', 'anx:0:deadbeef:1', [{ name: 'a', size: 1, mime: '' }]);
         check(String(r.error).includes('STALE_ELEMENT'), '失效引用报 STALE_ELEMENT', r.error);
         const btnId = (envS.doc as any).__agentNexusReferences.register(envS.doc.getElementById('notFile'));
-        r = serializedSetFiles('commit', 'x', 0, '', btnId, [{ name: 'a', size: 1, mime: '' }]);
+        r = serializedSetFiles('commit', 'tok-0003', 0, '', btnId, [{ name: 'a', size: 1, mime: '' }]);
         check(String(r.error).includes('INVALID_TARGET'), '非 file 目标报 INVALID_TARGET', r.error);
-        r = serializedSetFiles('commit', 'y', 0, '', id, []);
+        r = serializedSetFiles('commit', 'tok-0004', 0, '', id, []);
         check(String(r.error).includes('INVALID_ARGUMENT'), '空 specs 报 INVALID_ARGUMENT', r.error);
-        r = serializedSetFiles('commit', 'z', 0, '', id, [{ name: 'big.bin', size: 4, mime: '' }]);
+        r = serializedSetFiles('commit', 'bad', 0, '', id, [{ name: 'a', size: 1, mime: '' }]);
+        check(String(r.error).includes('INVALID_ARGUMENT'), '非法暂存标识被拒绝', r.error);
+        r = serializedSetFiles('commit', 'tok-0005', 0, '', id, [{ name: 'big.bin', size: 4, mime: '' }]);
         check(String(r.error).includes('TRANSFER_INTERRUPTED'), '缓冲缺失报 TRANSFER_INTERRUPTED', r.error);
+        r = serializedSetFiles('append', 'tok-0006', 0, '***not-base64***', id, []);
+        check(String(r.error).includes('TRANSFER_CORRUPT'), '非法 base64 块在暂存阶段即报 TRANSFER_CORRUPT', r.error);
+        r = serializedSetFiles('append', 'tok-0007', 0, b64, id, []);
+        r = serializedSetFiles('commit', 'tok-0007', 0, '', id, [{ name: 'short.pdf', size: 3, mime: '' }]);
+        check(String(r.error).includes('TRANSFER_CORRUPT') && String(r.error).includes('字节数不符'),
+          '字节数不符（缺块/坏块）在触碰 input 之前失败', r.error);
         // 多选防御：目标未开 multiple 却传多文件（校验先于缓冲读取）
-        r = serializedSetFiles('commit', 'm2', 0, b64, id, [
+        r = serializedSetFiles('commit', 'tok-0008', 0, b64, id, [
           { name: 'a', size: payloadBytes.length, mime: '' },
           { name: 'b', size: payloadBytes.length, mime: '' },
         ]);
         check(String(r.error).includes('INVALID_TARGET') && String(r.error).includes('多选'), 'multiple=false 拒绝多文件', r.error);
+        eq(fired.length, eventsBefore, '以上失败分支都不派发事件');
+        eq(captured.current, filesBefore, '以上失败分支都不触碰 input.files');
+
+        // 赋值未生效：一个事件都不派发（绝不带着空 files 触发页面上传流程）
+        Object.defineProperty(input, 'files', {
+          configurable: true,
+          get: () => captured.current,
+          set: () => { captured.current = []; },
+        });
+        serializedSetFiles('append', 'tok-0009', 0, b64, id, []);
+        r = serializedSetFiles('commit', 'tok-0009', 0, '', id, spec);
+        check(String(r.error).includes('ASSIGN_REJECTED'), '赋值后 input.files 不符报 ASSIGN_REJECTED', r.error);
+        eq(fired.length, eventsBefore, '赋值未生效时不派发 input/change');
+        Object.defineProperty(input, 'files', {
+          configurable: true,
+          get: () => captured.current,
+          set: (value: File[]) => { captured.current = value; },
+        });
+
+        // 页面在 change 处理器里读取后清空 input（react-dropzone 等的常见行为）：
+        // 属「页面已消费」，如实转述为 cleared_by_page，不报错
+        const clearOnchange = () => { captured.current = []; };
+        input.addEventListener('change', clearOnchange);
+        serializedSetFiles('append', 'tok-0010', 0, b64, id, []);
+        r = serializedSetFiles('commit', 'tok-0010', 0, '', id, spec);
+        input.removeEventListener('change', clearOnchange);
+        eq(r.success, true, '页面读取后清空 input 仍算装载成功', r);
+        eq(r.readback, 'cleared_by_page', '回读如实转述为 cleared_by_page');
+        eq(r.files?.[0]?.name, 'resume.pdf', '装载时刻的文件清单原样返回');
         // cleanup 幂等
-        r = serializedSetFiles('append', 'tok2', 0, b64, id, []);
-        r = serializedSetFiles('cleanup', 'tok2', 0, '', '', []);
+        r = serializedSetFiles('append', 'tok-0011', 0, b64, id, []);
+        r = serializedSetFiles('cleanup', 'tok-0011', 0, '', '', []);
         eq(r.success, true, 'cleanup 清理暂存缓冲');
+        check(!(envS.doc.defaultView as any).__anxUploadBuffers, 'cleanup 后暂存根对象一并移除');
+
+        // 3) drop 序列：纯拖拽区装载（不触 input.files，事件携带 files）
+        const savedDragEvent = (globalThis as Record<string, unknown>).DragEvent;
+        const dragLog: string[] = [];
+        class FakeDragEvent extends Event {
+          dataTransfer: unknown;
+          constructor(type: string, init?: EventInit & { dataTransfer?: unknown }) {
+            super(type, init);
+            this.dataTransfer = init?.dataTransfer;
+          }
+        }
+        (globalThis as Record<string, unknown>).DragEvent = FakeDragEvent;
+        const dropTarget = envS.doc.getElementById('notFile')!;
+        for (const type of ['dragenter', 'dragover', 'drop', 'dragleave'])
+          dropTarget.addEventListener(type, () => dragLog.push(type));
+        const dropId = (envS.doc as any).__agentNexusReferences.register(dropTarget);
+        r = serializedSetFiles('append', 'tok-drop1', 0, b64, dropId, []);
+        eq(r.success, true, 'drop 前 append 暂存字节成功', r);
+        r = serializedSetFiles('drop', 'tok-drop1', 0, '', dropId, [
+          { name: '投递说明.txt', size: payloadBytes.length, mime: 'text/plain' },
+        ]);
+        const dropOutcome = r;
+        const dropLogSnapshot = [...dragLog];
+        const buffersAfterDrop = (envS.doc.defaultView as any).__anxUploadBuffers;
+        if (savedDragEvent === undefined) delete (globalThis as Record<string, unknown>).DragEvent;
+        else (globalThis as Record<string, unknown>).DragEvent = savedDragEvent;
+        eq(dropOutcome.success, true, 'drop 装载成功', dropOutcome);
+        eq(dropOutcome.outcome, 'files_dropped', 'drop 的 outcome 标记 files_dropped');
+        eq(dropOutcome.files?.[0]?.name, '投递说明.txt', 'drop 返回携带的文件清单');
+        eq(
+          JSON.stringify(dropLogSnapshot),
+          // 与浏览器真实拖放同序：进入 → 悬停 → 释放。真实拖放在 drop 之后不会
+          // 再给目标派发 dragleave（只在离开元素或取消拖拽时出现）。
+          JSON.stringify(['dragenter', 'dragover', 'drop']),
+          '按真实拖放顺序派发事件',
+        );
+        check(!fired.length || fired.length === eventsBefore + 2, 'drop 不触碰任何 file input');
+        check(
+          !buffersAfterDrop || !Object.keys(buffersAfterDrop).length,
+          'drop 后页面侧缓冲已清理',
+        );
       } finally {
         if (savedDataTransfer === undefined) delete (globalThis as Record<string, unknown>).DataTransfer;
         else (globalThis as Record<string, unknown>).DataTransfer = savedDataTransfer;
@@ -1393,6 +1489,143 @@ await testBrowserInput(check, eq);
       eq(hidden?.type, 'input_file', 'file input 类型标记为 input_file');
     } finally {
       envF.restore();
+    }
+
+    // —— uploads 模式（browser_upload scan）：一键盘点上传面，宽进严出 ——
+    const envU = installDom(
+      `<input type="file" id="hiddenUp" style="display:none" data-rect="10,10,150,30">` +
+        `<div class="ant-upload-drag-container" data-rect="10,60,300,120">` +
+        `<input type="file" id="antdUp" style="display:none" data-rect="20,70,100,20">` +
+        `<span>点击或将文件拖拽到这里上传</span></div>` +
+        `<div class="atsx-upload-drag-container" data-rect="10,200,300,120">` +
+        `<button id="pickBtn" data-rect="20,220,80,30">选择文件</button></div>` +
+        `<div class="dropzone" data-rect="10,340,300,100" ondrop="" ondragover="">` +
+        `<span>拖放文件到这里</span></div>` +
+        `<button id="saveBtn" data-rect="10,460,80,30">保存草稿</button>` +
+        // 表单提交按钮：即使文案带「导入文件」也不是上传入口（诱导点击会提交整张表单）
+        `<form><button type="submit" id="importSubmit" data-rect="200,460,80,30">导入文件</button></form>` +
+        // 泛词噪声：dropdown / Select / profile 都不是上传语义
+        `<button id="dropdownBtn" class="dropdown-toggle" data-rect="10,500,80,30">Select option</button>` +
+        `<a id="profileLink" class="file-menu" href="/profile" data-rect="10,540,80,30">Profile</a>` +
+        // 「选择文件」按钮与隐藏 input 同住一个紧凑上传卡片 → 一行（input 行）
+        `<div class="upload-card" data-rect="10,580,200,60">` +
+        `<button id="cardPick" data-rect="20,590,80,30">选择文件</button><span>或拖放</span>` +
+        `<input type="file" id="cardUp" style="display:none" data-rect="30,600,20,20"></div>` +
+        // Web Component 包壳：input 与按钮都在影子树里 → 一行（input 行）
+        `<div id="wcUpload"></div>`,
+    );
+    try {
+      const wcHost = envU.doc.getElementById('wcUpload')!;
+      wcHost.attachShadow({ mode: 'open' }).innerHTML =
+        '<input type="file" id="wcUp" style="display:none"><button id="wcPick">选择文件</button>';
+      const uploads = serializedScan('uploads', '', '').elements;
+      const resolveU = (elId: string): Element | null =>
+        ((envU.doc as any).__agentNexusReferences.resolve(elId) as Element | null);
+      const rowFor = (el: Element | null) =>
+        el ? uploads.find(r => resolveU(r.elementId) === el) : undefined;
+      const $ = (sel: string) => envU.doc.querySelector(sel);
+      eq(rowFor($('#hiddenUp'))?.type, 'input_file', '隐藏 file input 盘点为 input_file');
+      eq(rowFor($('#antdUp'))?.type, 'input_file', 'antd 包壳内嵌 input 盘点为 input_file');
+      eq(
+        rowFor($('.ant-upload-drag-container')),
+        undefined,
+        'antd 容器壳不重复出行（关联 input 已收录 → 一处上传面一行）',
+      );
+      eq(
+        rowFor($('#antdUp'))?.description,
+        '点击或将文件拖拽到这里上传',
+        '隐藏 input 的描述回填为用户实际看到的代理面文案',
+      );
+      eq(
+        rowFor($('.atsx-upload-drag-container'))?.type,
+        'upload_dropzone',
+        '带内嵌按钮的拖放容器由容器代表（upload_dropzone；set_files 会自动定位并点击内嵌按钮）',
+      );
+      eq(
+        rowFor($('#pickBtn')),
+        undefined,
+        '容器内嵌按钮不与容器重复出行',
+      );
+      eq(
+        rowFor($('.dropzone'))?.type,
+        'upload_dropzone',
+        '原生拖拽回调的纯拖拽区盘点为 upload_dropzone',
+      );
+      eq(
+        rowFor($('#saveBtn')),
+        undefined,
+        '无上传语义的普通按钮被分类闸门剔除（噪声不出行）',
+      );
+      eq(rowFor($('#importSubmit')), undefined, '表单提交按钮不出行（对它诱导点击会提交整张表单）');
+      eq(rowFor($('#dropdownBtn')), undefined, '泛词噪声不出行：dropdown / Select option 不是上传语义');
+      eq(rowFor($('#profileLink')), undefined, '泛词噪声不出行：file-menu / Profile 不是上传语义');
+      eq(
+        rowFor($('#cardUp'))?.type,
+        'input_file',
+        '与「选择文件」按钮同住一个上传卡片的隐藏 input 出行',
+      );
+      eq(
+        rowFor($('#cardPick')),
+        undefined,
+        '紧凑上传卡片内的按钮是 input 的代理面，不单独出行',
+      );
+      eq(
+        rowFor($('.upload-card')),
+        undefined,
+        '紧凑上传卡片容器本身不重复出行',
+      );
+      const inShadow = uploads.filter(
+        r => ((resolveU(r.elementId)?.getRootNode() as any)?.host === wcHost),
+      );
+      eq(inShadow.length, 1, '同一个影子树上传组件只出一行（内嵌按钮被剪重）', inShadow.map(r => r.type));
+      eq(
+        inShadow[0] && resolveU(inShadow[0].elementId)?.id,
+        'wcUp',
+        'Web Component 影子树里的 file input 被盘点为 input_file',
+      );
+      eq(uploads.length, 6, '每处上传面恰好一行（隐藏 input / antd input / atsx 拖放容器 / 拖拽区 / 卡片 input / 影子树 input）',
+        uploads.map(r => r.type));
+      eq(uploads.filter(r => r.type === 'input_file').length, 4, '四处真实 file input 各自出行');
+      check(
+        uploads.slice(0, 4).every(r => r.type === 'input_file') &&
+          uploads.slice(4).every(r => r.type === 'upload_dropzone'),
+        '排序：真实 file input 恒定置顶，无 input 的拖放面排在其后',
+        uploads.map(r => r.type),
+      );
+      eq(
+        (rowFor($('#hiddenUp'))?.details as any)?.hasInput,
+        true,
+        'input 行 details.hasInput=true',
+      );
+      eq(
+        (rowFor($('#hiddenUp'))?.details as any)?.visible,
+        false,
+        '隐藏 input 的 details.visible=false（未渲染）',
+      );
+      eq(
+        (rowFor($('.dropzone'))?.details as any)?.hasInput,
+        false,
+        '拖拽区行 details.hasInput=false（交互层走拖放装载）',
+      );
+    } finally {
+      envU.restore();
+    }
+
+    // —— uploads 模式：禁用状态如实出行并标记（盘点不做操作层过滤）——
+    const envUD = installDom(
+      `<fieldset disabled><input type="file" id="fsUp" data-rect="10,10,100,20"></fieldset>` +
+        `<input type="file" id="okUp" data-rect="10,60,100,20" aria-label="上传头像">`,
+    );
+    try {
+      const rows = serializedScan('uploads', '', '').elements;
+      const byDom = (id: string) =>
+        rows.find(r => ((envUD.doc as any).__agentNexusReferences.resolve(r.elementId) as Element)?.id === id);
+      eq(byDom('fsUp')?.type, 'input_file', '被 fieldset 禁用的上传控件仍然出行（页面存在上传能力的事实）');
+      eq((byDom('fsUp')?.details as any)?.disabled, true, '禁用状态写入 details.disabled');
+      eq((byDom('okUp')?.details as any)?.disabled, false, '可用控件的 details.disabled=false');
+      eq(byDom('okUp')?.description, '上传头像', '可见 input 的描述取 aria-label');
+    } finally {
+      envUD.restore();
     }
 
     // —— parent* 父容器作用域：裁剪语义、xpath 越界回归、containerMiss、shadow ——
@@ -2750,20 +2983,20 @@ await testBrowserInput(check, eq);
     'browser_observe 声明 form 视图',
   );
 
-  // browser_interact 扩展面：set_files 与「无引用 keys」的 schema 契约
+  // browser_interact 契约：set_files 已迁往 browser_upload（见 browser-upload.test），
+  // 此处守住「移除后不得回潮」与「无引用 keys」的既有面
   const { browserInteractTool } = await import('../../tools/browser/interact');
   const interactParams = browserInteractTool.openaiSchema.function.parameters as any;
   const interactProps = interactParams.properties as Record<string, unknown>;
   check(
-    ((interactProps.action as { enum?: string[] }).enum ?? []).includes('set_files'),
-    'browser_interact action 枚举包含 set_files',
+    !((interactProps.action as { enum?: string[] }).enum ?? []).includes('set_files'),
+    'browser_interact action 枚举不再包含 set_files（已迁往 browser_upload）',
   );
-  check('paths' in interactProps, 'browser_interact 声明 set_files 的 paths 参数');
+  check(!('paths' in interactProps), 'browser_interact 不再声明 paths 参数');
   const branches = (interactParams.anyOf ?? []) as Array<{ properties?: Record<string, { enum?: string[] }>; required?: string[] }>;
   const keysBranch = branches.find(b => b.properties?.action?.enum?.[0] === 'keys');
   check(!!keysBranch && keysBranch.required?.includes('elementId') !== true, 'keys 允许省略 elementId（焦点/文档级派发）');
-  const filesBranch = branches.find(b => b.properties?.action?.enum?.[0] === 'set_files');
-  check(!!filesBranch && filesBranch.required?.includes('paths') === true, 'set_files 必填 paths');
+  check(!branches.some(b => b.properties?.action?.enum?.[0] === 'set_files'), 'browser_interact anyOf 无 set_files 分支');
   const fillBranch = branches.find(b => b.properties?.action?.enum?.[0] === 'fill');
   check(!!fillBranch && fillBranch.required?.includes('elementId') === true, 'fill 仍必填 elementId（无引用仅限 keys/scroll）');
 }

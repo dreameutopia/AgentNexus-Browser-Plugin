@@ -64,6 +64,10 @@ const apiErrorCard = spawnSync(process.execPath, [path.resolve('tests/chat-ui/ap
 assert.equal(apiErrorCard.status, 0, 'API error card request-model panel regression');
 const richComponents = spawnSync(process.execPath, [path.resolve('tests/chat-ui/rich-components.test.mjs')], { stdio: 'inherit' });
 assert.equal(richComponents.status, 0, 'Rich components (envelope/registry/derivation/blocks) regression');
+const itemList = spawnSync(process.execPath, [path.resolve('tests/chat-ui/item-list.test.mjs')], { stdio: 'inherit' });
+assert.equal(itemList.status, 0, 'Item list (steps / cards: icons, parser, builder, markdown integration) regression');
+const flowBars = spawnSync(process.execPath, [path.resolve('tests/chat-ui/flow-bars.test.mjs')], { stdio: 'inherit' });
+assert.equal(flowBars.status, 0, 'Flow diagram and bars (envelope / DSL / builders / prompt selection) regression');
 const streamingMarkdown = spawnSync(process.execPath, [path.resolve('tests/chat-ui/streaming-markdown.test.mjs')], { stdio: 'inherit' });
 assert.equal(streamingMarkdown.status, 0, 'Streaming incremental freeze (boundary + MarkdownText host) regression');
 const pythonWorkspace = spawnSync(process.execPath, [path.resolve('tests/chat-ui/python-workspace.test.mjs')], { stdio: 'inherit' });

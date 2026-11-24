@@ -519,9 +519,10 @@ class RuntimeBuilder {
     const systemPrompt = sections.join('\n\n');
 
     // ── 工具合并（Set 去重保序；核心工具无条件置首，用户不可裁剪） ──
-    // 核心层 = interact 交互征询 + 页面正文读取（read_website）+
-    // 任务计划（plan_tool）+ 工作笔记（note_tool）：
-    //   前者保证关键决策必须征询用户的基线；页面读取保证「读取用户正在看的
+    // 核心层 = CORE_SESSION_TOOL_IDS 全集（单一事实源在 utils/tools/tool-presets：
+    // 交互征询、页面正文读取、计划、笔记、工作区文件读写、脚本执行、技能、
+    // 快捷键/剪贴板、网页文件上传 browser_upload）——本注释只述理由，不复制清单：
+    //   interact 保证关键决策必须征询用户的基线；页面读取保证「读取用户正在看的
     //   页面」这一浏览器 Agent 的基础能力对任何智能体/场景恒定可用（编辑页
     //   已将该工具移出可选工具组，统一由此处默认提供）；计划工具保证长难
     //   任务的进度跟踪能力恒定可用（会话级数据隔离，见 plan-store）；笔记

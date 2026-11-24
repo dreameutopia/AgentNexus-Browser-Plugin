@@ -14,6 +14,8 @@
  *      tree（层级 / 去重）、diff（行级着色 + 统计 + 转义）；
  *   6. markdown 渲染器集成：```component 信封（chart 骨架 / 同步组件 / 失败
  *      降级代码块）、legacy 围栏兼容、mermaid / diff 原生围栏、XSS 转义。
+ *      条目组（steps / cards）的完整回归在 item-list.test.mjs，这里只登记
+ *      注册表 / 形式表行 / 头部保存按钮三处与全体组件共同的契约。
  *
  * 运行：node tests/chat-ui/rich-components.test.mjs   （或 npm run test:chat-ui）
  */
@@ -104,6 +106,9 @@ setLocale('zh-CN');
   assert.equal(findRichComponentByFenceLang('mermaid')?.id, 'diagram');
   assert.equal(findRichComponentByFenceLang('puml')?.id, 'diagram');
   assert.equal(findRichComponentByFenceLang('diff')?.id, 'diff');
+  assert.equal(findRichComponentByFenceLang('steps')?.id, 'steps', '条目组 steps 已登记');
+  assert.equal(findRichComponentByFenceLang('cards')?.id, 'cards', '条目组 cards 已登记');
+  assert.equal(findRichComponentByFenceLang('flow')?.id, 'flow', '卡片式流程图 flow 已登记');
   assert.equal(findRichComponentByFenceLang(COMPONENT_FENCE_LANG), undefined, 'component 是信封保留名，不直连');
   assert.equal(findRichComponentByFenceLang('python'), undefined, '普通代码语言不命中注册表');
 
@@ -133,6 +138,10 @@ setLocale('zh-CN');
   assert.ok(prompt.includes('`component` · `insight` |'), 'insight 行在场');
   assert.ok(prompt.includes('`mermaid` 围栏 |'), 'mermaid 原生围栏行在场');
   assert.ok(prompt.includes('`diff` 围栏 |'), 'diff 原生围栏行在场');
+  assert.ok(prompt.includes('`steps` 围栏 |'), 'steps 原生围栏行在场');
+  assert.ok(prompt.includes('`cards` 围栏 |'), 'cards 原生围栏行在场');
+  assert.ok(prompt.includes('`component` · `bars` |'), 'bars 信封行在场');
+  assert.ok(prompt.includes('`flow` 围栏 |'), 'flow 原生围栏行在场');
 
   // 形状教学（模型照抄字段名即可）
   assert.ok(prompt.includes('"type":"chart"'), 'chart 示例在场（形状教学）');
@@ -641,17 +650,34 @@ function envelopeOf(json) {
     ['legacy stat-card', '```stat-card\n{"items":[{"label":"旧卡","value":"42"}]}\n```'],
     ['mermaid', '```mermaid\nflowchart LR\nA-->B\n```'],
     ['diff', '```diff\n+ 新增行\n```'],
+    ['steps', '```steps\n[check] 标题\n说明\n```'],
+    ['cards', '```cards\n[check] 标题\n说明\n```'],
+    ['信封 bars', '```component\n{"type":"bars","columns":["指标","数值"],"rows":[["甲",50]]}\n```'],
+    ['flow', '```flow\n[check] 甲\n\n乙\n```'],
   ];
 
+  // 浮标形态的组件（同步组件 + 条目组 + 流程图）：按钮 = 图标 + 独立文字标签
+  const FLOAT_CASES = ['信封 stat', '信封 table', '信封 timeline', '信封 tree', '信封 insight', 'steps', 'cards', 'flow'];
   for (const [label, markdown] of CASES) {
     const html = markdownRenderer.renderMessage(markdown);
     assert.ok(html.includes('component-save-btn'), `${label}：保存按钮在场`);
     assert.ok(html.includes('data-save-idle-label='), `${label}：初始文案定格`);
     assert.ok(html.includes('data-save-done-label='), `${label}：完成文案定格`);
-    // 复制与查看源码已从富组件头部移除（源码查看改为渲染失败时自动展开）
+    if (FLOAT_CASES.includes(label)) {
+      assert.ok(html.includes('class="component-save-icon"'), `${label}：按钮带图标`);
+      assert.ok(html.includes('class="component-save-label"'), `${label}：文字在独立标签里`);
+    }
+    // 与复制 / 查看源码已从富组件头部移除（源码查看改为渲染失败时自动展开）
     assert.ok(!html.includes('chart-copy-btn') && !html.includes('diagram-copy-btn'), `${label}：无复制按钮`);
     assert.ok(!html.includes('chart-toggle-btn') && !html.includes('diagram-toggle-btn'), `${label}：无查看源码按钮`);
   }
+
+  // 同步组件的保存按钮是浮标（覆盖容器右上角，不独占一行）；diff 块的头部条保持行内
+  const floatCase = markdownRenderer.renderMessage('```component\n{"type":"table","columns":["a"],"rows":[["1"]]}\n```');
+  assert.ok(floatCase.includes('component-block-actions--float'), '同步组件用浮标容器');
+  const diffCase = markdownRenderer.renderMessage('```diff\n+ a\n```');
+  assert.ok(diffCase.includes('class="component-block-actions"'), 'diff 块保持行内动作条');
+  assert.equal(diffCase.includes('component-block-actions--float'), false, 'diff 块不是浮标形态');
 
   // 普通代码块仍走复制（不被「保存」替换）
   const plainCode = markdownRenderer.renderMessage('```js\nconst a = 1;\n```');

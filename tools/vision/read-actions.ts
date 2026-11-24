@@ -57,11 +57,12 @@ export function validateReadActionArgs(raw: unknown): ReadActionArgs {
     "description",
     "confirm",
   ]) as unknown as ReadActionArgs;
-  if (args.point !== undefined) relativePoint(args.point);
+  if (args.point !== undefined) args.point = relativePoint(args.point);
   // 用归一化后的 region 覆盖原值（imageRegion 已核验键集与边界）
   if (args.region !== undefined) args.region = imageRegion(args.region);
   if (args.point && args.region)
-    throw new GuiError("INVALID_ARGUMENT", "Choose point OR region");
+    throw new GuiError("INVALID_ARGUMENT", "Choose point OR region", { allowedFields: ["screenshotId", "point", "region", "description", "confirm"] },
+      undefined, "Send either point or region, not both.");
   return structuredClone(args);
 }
 
@@ -74,9 +75,11 @@ export function validateReadScrollArgs(raw: unknown): ReadScrollArgs {
     "description",
     "confirm",
   ]) as unknown as ReadScrollArgs;
-  if (args.point !== undefined) relativePoint(args.point);
+  if (args.point !== undefined) args.point = relativePoint(args.point);
   if (!["up", "down", "left", "right"].includes(args.direction as string))
-    throw new GuiError("INVALID_ARGUMENT", "direction must be up/down/left/right");
+    throw new GuiError("INVALID_ARGUMENT", "direction must be up/down/left/right",
+      { allowedFields: ["screenshotId", "point", "direction", "containerPercent", "description", "confirm"] },
+      undefined, 'Send direction as one of "up", "down", "left", "right".');
   if (args.containerPercent !== undefined)
     finiteRange(args.containerPercent, "containerPercent", 1, 100);
   return structuredClone(args);

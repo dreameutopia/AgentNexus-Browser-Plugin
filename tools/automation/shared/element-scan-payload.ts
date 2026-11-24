@@ -12,6 +12,8 @@
  * - 'controls'：合并按钮与输入；'structure'：结构、状态与滚动容器；
  * - 'buttons'：按钮/链接/勾选框等可点击元素（含下载特征识别）；
  * - 'inputs'：文本框/textarea/下拉框/富文本区等可输入元素（含富文本识别）；
+ * - 'uploads'：上传控件盘点（browser_upload scan：隐藏 file input / 拖拽区 /
+ *   选择文件按钮壳，候选宽进、分类闸门严出，每处上传面一行凭证）；
  * - 'registry'（内部）：只保证完整引用注册表就位即返回，不扫描 DOM。
  *
  * 共享部分（节点引用生成、可见性与遮挡判定、xpath 祖先链命中、过滤标记、排序）
@@ -31,6 +33,7 @@ export type ScanMode =
   | 'inputs'
   | 'structure'
   | 'form'
+  | 'uploads'
   | 'registry';
 
 /** 注入脚本返回的元素记录（frameId 由宿主侧补写） */
@@ -103,6 +106,9 @@ export function elementScanPayload(
       return el.shadowRoot;
     }
   };
+  /** composed tree 意义上的父节点：影子根内的节点归到它的宿主上。 */
+  const composedParent = (el: Element): Element | null =>
+    el.parentElement || ((el.getRootNode() as ShadowRoot | Document) as ShadowRoot | null)?.host || null;
   const contextOf = (el: Element): string => {
     const semantic = el.closest(
       'tr, li, [role="row"], fieldset, [role="dialog"], form',
@@ -2027,7 +2033,7 @@ export function elementScanPayload(
           if (!description) description = `Text input (${inputType})`;
         } else if (formMode && inputType === 'file') {
           // 隐藏的 file input 是上传控件的常态（自定义按钮包壳）——盘点必须
-          // 看得见它，操作层 set_files 对隐藏 file input 有专属豁免路径
+          // 看得见它，操作层 browser_upload(set_files) 对隐藏 file input 有专属豁免路径
           type = 'input_file';
           if (!description) description = 'File upload input';
         } else {
@@ -2091,6 +2097,361 @@ export function elementScanPayload(
       return record;
     }
 
+    /**
+     * uploads 模式专用记录构造（browser_upload(action="scan")）。
+     *
+     * file input 走 buildInputRecord(formMode) 同一条记录链路（可见性豁免、
+     * 157 描述预算、input_file 类型标记全部复用）；非 input 候选（拖拽区/
+     * 按钮壳）先走 buildButtonRecord，未过其交互门槛时按上传语义手工构造
+     * ——纯拖拽区（无 onclick、光标不变 pointer）是常态，不能因此丢行。
+     * 这里只做「宽进」：剔除噪声的严出门禁在 analyze() 的 uploads 后置分类。
+     */
+    buildUploadRecord(
+      el: Element,
+      regex: RegExp | null,
+      xpathNodes: Set<Element> | null,
+    ): PayloadElement | null {
+      const isFileInput =
+        el.localName === 'input' && (el as HTMLInputElement).type === 'file';
+      if (isFileInput) return this.buildInputRecord(el, regex, xpathNodes, true);
+      const existing = this.buildButtonRecord(el, regex, xpathNodes);
+      if (existing) return existing;
+      const text = (el.getAttribute('aria-label') || el.textContent || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 157);
+      if (!text && !el.matches('[ondrop],[ondragover],[ondragenter]')) return null;
+      const record: PayloadElement = {
+        type: 'upload_candidate',
+        description: text || 'Upload area',
+        context: this.getContext(el),
+        elementId: this.getElementId(el),
+        score: 0,
+        matchedRegex: null,
+        matchedXpath: null,
+        isHit: false,
+      };
+      this.applyFilterFlags(
+        record,
+        el,
+        [record.description, el.id, el.getAttribute('class') || ''].join(' '),
+        regex,
+        xpathNodes,
+      );
+      return record;
+    }
+
+    /**
+     * uploads 后置分类闸门（宽进严出，browser_upload(action="scan") 的感知面）。
+     *
+     * 采集阶段按选择器把候选宽进（全部 button、[role=button]、带 upload/drop
+     * 字样的容器…），这里的职责是「每处上传面恰好一行、无上传语义的不出行」。
+     * 所有查找、归属与去重都走 **composed tree**：自定义程度高的上传组件
+     * （Web Component 包壳）的 input 与按钮住在影子树里，按 light DOM 查会恒定
+     * 判成「没有 input」，一个组件散成好几行。
+     *
+     *   1) file input 恒定出行（type=input_file）；代理面文案比 input 自身更丰富
+     *      时回填（隐藏 input 的描述通常来自它的 label / 所在的上传容器）；
+     *   2) 「只是某个 file input 的代理面」的候选剪重——只认结构证据：自身、
+     *      label 关联、子树内唯一包含、紧邻兄弟、紧凑且带上传语义的祖先内恰好
+     *      一个 input。绝不按「页面里唯一的 input」猜，认不出就不认；
+     *   3) 其余候选按证据判存亡：有拖放特征 → upload_dropzone；带上传语义且
+     *      可点击 → upload_button；都没有则不出行。表单提交按钮一律不出行
+     *      （它提交的是表单，不是上传——对它做诱导点击会提交整张表单）；
+     *   4) 同一控件族只留最外层行（容器与其内部按钮成对时留容器）；
+     *   5) 统一补齐 details（kind/accept/multiple/visible/hasInput）并重算 score
+     *      （input 恒定优先；无真实 input 的行恒排在其后）。
+     */
+    classifyUploads(
+      list: PayloadElement[],
+      regex: RegExp | null,
+      xpathNodes: Set<Element> | null,
+    ): void {
+      const FILE_INPUT = 'input[type="file"]';
+      const resolveNode = (record: PayloadElement): Element | null =>
+        registry!.resolve(record.elementId);
+      const isFileInput = (node: Element | null): node is HTMLInputElement =>
+        !!node && node.localName === 'input' && (node as HTMLInputElement).type === 'file';
+      const closestComposed = (el: Element, selector: string): Element | null => {
+        let node: Element | null = el;
+        for (let depth = 0; node && depth < 128; depth++) {
+          if (node.matches(selector)) return node;
+          node = composedParent(node);
+        }
+        return null;
+      };
+      const deepContains = (outer: Element, inner: Element): boolean => {
+        let node: Element | null = inner;
+        for (let depth = 0; node && depth < 128; depth++) {
+          if (node === outer) return true;
+          node = composedParent(node);
+        }
+        return false;
+      };
+      /**
+       * 穿透影子根的后代查询。`cap` 是节点数上限：调用方多数只想知道
+       * 「有没有 / 是否唯一」，到上限即停，不为大容器走完整棵子树。
+       */
+      const deepQueryAll = (root: Element, selector: string, cap: number): Element[] => {
+        const found: Element[] = [];
+        const pendingRoots: ShadowRoot[] = [];
+        const walk = (scope: Element | ShadowRoot): void => {
+          const walker = document.createTreeWalker(scope as unknown as Node, 1);
+          let cursor: Node | null;
+          while ((cursor = walker.nextNode())) {
+            const element = cursor as Element;
+            if (element.matches(selector)) {
+              found.push(element);
+              if (found.length >= cap) return;
+            }
+            const shadow = shadowOf(element);
+            if (shadow) pendingRoots.push(shadow);
+          }
+        };
+        walk(root);
+        for (let index = 0; index < pendingRoots.length && index < 64 && found.length < cap; index++)
+          walk(pendingRoots[index]);
+        return found;
+      };
+      /** 用户看到的文案：aria-label → title → 文本内容。 */
+      const labelText = (el: Element): string =>
+        (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '')
+          .trim()
+          .replace(/\s+/g, ' ');
+      /** 标识信息：id / class / data-* / 自定义元素名（<x-upload> 的标签名本身就是语义）。 */
+      const identityOf = (el: Element): string =>
+        [
+          el.id,
+          el.getAttribute('class') || '',
+          Object.values((el as HTMLElement).dataset || {}).join(' '),
+          el.localName.includes('-') ? el.localName : '',
+        ].join(' ');
+      /**
+       * 强语义：出现即视为上传面。
+       * 刻意不含裸的 select / choose / browse / add / file / drop——它们太泛
+       * （"Select all""Browse products""Profile""dropdown" 都会中）。
+       */
+      const STRONG_HINT =
+        /upload|dropzones?|drop-zones?|drop-areas?|drag[-_ ]?(?:&[_ ]?|and[_ ]?)?drop|attachments?|attach[-_ ]?files?|file[-_ ]?(?:picker|selector|browse|choose|select|upload|drop|input)|选择文件|选择附件|上传|拖拽|拖放|附件|添加文件|浏览文件|导入文件/i;
+      /** 配对语义：动词必须与 file 相邻才算（"Choose file""Add files"）。 */
+      const PAIRED_HINT =
+        /(?:choose|select|pick|add|insert|import|open)[\s_-]*(?:your\s+)?files?\b|\bfiles?[\s_-]*(?:upload|import)|^browse(?:\s*\.?|\s+files?\s*\.?)$|^浏览$/i;
+      const hasUploadHint = (el: Element): boolean =>
+        STRONG_HINT.test(`${labelText(el)} ${identityOf(el)}`) || PAIRED_HINT.test(labelText(el));
+      /**
+       * 页面级容器（body / main / section / form …）：它们的文本与子树聚合了整页
+       * 内容，不能当作「某控件所在的卡片」——按它们做祖先认领会跨控件族。
+       */
+      const isGenericContainer = (el: Element): boolean =>
+        el === document.body ||
+        /^(?:html|body|main|section|article|form|header|footer|nav|aside|template|slot)$/.test(el.localName);
+      /** 拖放特征：原生拖放回调、拖放区数据属性，或被广泛使用的拖放区类名约定（整词匹配，dropdown 不算）。 */
+      const DROP_CLASS =
+        /(?:^|[\s_-])(?:dropzones?|drop-zones?|drop-areas?|droparea|droppable|file-drop|drag[-_]?drops?|upload-drag|drag-container)(?:$|[\s_-])/i;
+      const hasDropSignature = (el: Element): boolean =>
+        el.hasAttribute('ondrop') ||
+        el.hasAttribute('ondragover') ||
+        el.hasAttribute('ondragenter') ||
+        el.matches('[data-dropzone],[data-drop],[data-file-drop]') ||
+        DROP_CLASS.test(el.getAttribute('class') || '') ||
+        DROP_CLASS.test(Object.values((el as HTMLElement).dataset || {}).join(' '));
+      const isClickable = (el: Element): boolean => {
+        try {
+          if (
+            el.localName === 'button' ||
+            el.localName === 'a' ||
+            el.matches('[role="button"],[onclick],[tabindex]:not([tabindex="-1"]),input[type="button"]')
+          )
+            return true;
+          return window.getComputedStyle(el).cursor === 'pointer';
+        } catch {
+          return false;
+        }
+      };
+      /** 表单提交按钮：button[type=submit] / 表单内未声明 type 的 button / input[type=submit|image]。 */
+      const isSubmitControl = (el: Element): boolean => {
+        if (el.localName !== 'button' && el.localName !== 'input') return false;
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        if (el.localName === 'input') return type === 'submit' || type === 'image';
+        return (type === 'submit' || !type) && !!el.closest('form');
+      };
+      /** 紧凑控件：子树元素数不超过 80。页面级包装器（整页/整节）不算——按它认领会跨控件族。 */
+      const isCompact = (el: Element): boolean => deepQueryAll(el, '*', 81).length <= 80;
+      /**
+       * 候选所在的「上传卡片」恰好拥有的那个 file input。
+       *
+       * 从候选的父节点向上（至多 3 层）找最近的「紧凑且带上传语义」的祖先：
+       * 它恰好拥有一个 file input → 候选是该 input 所属控件的组成部分；它没有
+       * input（或有多个）→ 到了控件边界 / 无法唯一化，停止并返回 null。
+       * 页面级容器（body / section / form …）不参与：它们的文本与子树是整页的聚合。
+       */
+      const widgetOwnerInput = (node: Element): HTMLInputElement | null => {
+        for (let ancestor = composedParent(node), depth = 0; ancestor && depth < 3; depth++, ancestor = composedParent(ancestor)) {
+          if (!isCompact(ancestor) || isGenericContainer(ancestor)) break;
+          if (!hasUploadHint(ancestor)) continue;
+          const owned = deepQueryAll(ancestor, FILE_INPUT, 8);
+          return owned.length === 1 ? (owned[0] as HTMLInputElement) : null;
+        }
+        return null;
+      };
+      /**
+       * 候选归属的 file input：只认结构证据，认不出返回 null。
+       *
+       * 前三条对任何候选成立（自身 / label 关联 / 子树内唯一包含）。后两条
+       * ——紧邻兄弟、所在上传卡片——只适用于「可点击的按钮类代理面」：拖放面与
+       * 容器自成一处上传面，而相邻的上传控件互为兄弟节点在真实页面里是常态
+       * （上传组件通常并排摆放），按邻近关系认领会把相邻的两处粘成一处。
+       */
+      const ownerInputOf = (node: Element): HTMLInputElement | null => {
+        if (isFileInput(node)) return node;
+        const label = node.localName === 'label' ? node : closestComposed(node, 'label');
+        if (label) {
+          const control = (label as HTMLLabelElement).control;
+          if (isFileInput(control)) return control;
+        }
+        const inner = deepQueryAll(node, FILE_INPUT, 8);
+        if (inner.length === 1) return inner[0] as HTMLInputElement;
+        if (inner.length > 1) return null;
+        if (!isClickable(node) || hasDropSignature(node)) return null;
+        // 紧邻兄弟恰是 file input 本身（兄弟不是另一处上传面时才算）
+        for (const sibling of [node.previousElementSibling, node.nextElementSibling]) {
+          if (!sibling || hasUploadHint(sibling) || hasDropSignature(sibling)) continue;
+          if (isFileInput(sibling)) return sibling;
+        }
+        return widgetOwnerInput(node);
+      };
+      /** input 的代理面文案：label → 所在影子树的文案 → 最近的「紧凑且带上传语义」的祖先。 */
+      const shellTextOf = (input: HTMLInputElement): string => {
+        const label = Array.from(input.labels || []).find((candidate) => labelText(candidate));
+        if (label) return labelText(label);
+        // 影子树里的 input：用户看到的文案来自同一影子树（宿主的 textContent 是空的）
+        const ownRoot = input.getRootNode() as ShadowRoot | Document;
+        if (ownRoot !== document && typeof (ownRoot as ShadowRoot).textContent === 'string') {
+          const shadowText = (ownRoot as unknown as Element).textContent.trim().replace(/\s+/g, ' ');
+          if (shadowText) return shadowText;
+        }
+        for (let ancestor = composedParent(input), depth = 0; ancestor && depth < 4; depth++, ancestor = composedParent(ancestor)) {
+          if (!isCompact(ancestor) || isGenericContainer(ancestor)) break;
+          if (!hasUploadHint(ancestor)) continue;
+          const text = labelText(ancestor);
+          if (text) return text;
+        }
+        return '';
+      };
+
+      const inputs = new Set<Element>();
+      for (const record of list) {
+        const node = resolveNode(record);
+        if (isFileInput(node)) inputs.add(node);
+      }
+      const kept: PayloadElement[] = [];
+      const keptNodes: Element[] = [];
+      const seen = new Set<string>();
+      for (const record of list) {
+        const node = resolveNode(record);
+        if (!node || seen.has(record.elementId)) continue; // 失效引用由入口 validElements 过滤兜底
+        seen.add(record.elementId);
+        if (isFileInput(node)) {
+          const input = node;
+          record.type = 'input_file';
+          const visible = rendered(input);
+          const inViewport = this.isInViewport(input);
+          record.details = {
+            ...(record.details || {}),
+            kind: 'input',
+            accept: input.getAttribute('accept') || '',
+            multiple: input.multiple,
+            visible,
+            hasInput: true,
+          };
+          // 代理面文案回填：隐藏 input 自身常无描述，用户看到的「上传什么」
+          // 来自它的 label / 所在容器。input 自带的描述是占位文案（"File upload
+          // input"、"(contains: …)"）时一律替换，否则只在代理面更丰富时替换。
+          const placeholderDescription =
+            record.description === 'File upload input' ||
+            record.description.startsWith('(contains:') ||
+            record.description.startsWith('File upload input (');
+          const shellText = shellTextOf(input).slice(0, 157);
+          if (shellText && (placeholderDescription || shellText.length > record.description.replace(/ \(currently not visible\)$/, '').length))
+            record.description = shellText;
+          // 未渲染的 input 行内已有「隐藏」标记：输入通道附加的 "(currently not visible)" 只是重复
+          if (!visible) record.description = record.description.replace(/ \(currently not visible\)$/, '');
+          // 评分按「input 恒定优先」设计：input 基分远高于无 input 的面，
+          // 后者无论多显眼都排在后面（诱导/拖放是兜底路径）。
+          let score = 150;
+          if (visible) score += 20;
+          if (inViewport) score += 40;
+          if (input.multiple) score += 10;
+          if (input.getAttribute('accept')) score += 10;
+          if (!placeholderDescription) score += Math.min(15, Math.ceil(record.description.length / 10));
+          record.score = score;
+          kept.push(record);
+          keptNodes.push(node);
+          continue;
+        }
+        // label 关联到的是非 file 控件：与上传无关
+        const ownLabel = node.localName === 'label' ? node : closestComposed(node, 'label');
+        const labelled = ownLabel ? (ownLabel as HTMLLabelElement).control : null;
+        if (labelled && !isFileInput(labelled)) continue;
+        const draggy = hasDropSignature(node);
+        if (ownerInputOf(node)) continue; // 只是某个 file input 的代理面
+        if (isSubmitControl(node)) continue; // 提交按钮提交的是表单，不是上传
+        const hinted = hasUploadHint(node);
+        const clickable = isClickable(node);
+        // 严出门禁：有拖放特征，或（上传语义 ∧ 可点击）
+        if (!draggy && !(hinted && clickable)) continue;
+        // 不可点击的「拖放特征」节点若只是某个 input 所属控件的装饰（如 antd 的
+        // .ant-upload-drag-container 文案容器：类名带 upload-drag，但拖放与点击都
+        // 由外层处理）→ 不单独出行，否则同一个控件会同时出现 input 行和拖放区行
+        if (draggy && !clickable && widgetOwnerInput(node)) continue;
+        // 同一控件族只留最外层：先收到的祖先候选在前（文档序 / 影子树在其宿主
+        // 之后），后代候选遇已收录祖先即剪
+        if (keptNodes.some((keptNode) => deepContains(keptNode, node))) continue;
+        const dropzoneLike = draggy && !clickable;
+        record.type = dropzoneLike ? 'upload_dropzone' : 'upload_button';
+        const visible = rendered(node);
+        const inViewport = this.isInViewport(node);
+        record.details = {
+          ...(record.details || {}),
+          kind: dropzoneLike ? 'dropzone' : 'button',
+          accept: '',
+          visible,
+          hasInput: false,
+        };
+        let score = dropzoneLike ? 30 : 25;
+        if (visible) score += 20;
+        if (inViewport) score += 40;
+        if (hinted) score += Math.min(15, Math.ceil((record.description || '').length / 10));
+        if (!visible) score -= 10;
+        record.score = score;
+        kept.push(record);
+        keptNodes.push(node);
+      }
+      // 分类可能改写了 description（代理面文案回填）：过滤标记按最终文本重打，
+      // 保证 regex 命中口径与行内文案一致
+      if (regex || xpathNodes) {
+        for (const record of kept) {
+          const node = resolveNode(record);
+          if (!node) continue;
+          this.applyFilterFlags(
+            record,
+            node,
+            [
+              record.description,
+              record.type,
+              node.getAttribute('role') || '',
+              node.id,
+              node.getAttribute('class') || '',
+            ].join(' '),
+            regex,
+            xpathNodes,
+          );
+        }
+      }
+      list.length = 0;
+      list.push(...kept);
+    }
+
     // ══════════════════ 主流程：采集 → 过滤标记 → 命中置顶排序 ══════════════════
     analyze(): PayloadElement[] {
       const results = new Map<Element, PayloadElement>();
@@ -2100,21 +2461,29 @@ export function elementScanPayload(
         if (overBudget() || results.size >= 8000) { truncated = true; return; }
         // 父容器作用域统一越界门（xpath 显式节点 / body 特例 / 启发式一并覆盖）
         if (!el || !withinScope(el)) return;
-        // form 视图：嵌套 button 只收最外层（包装器与文案按钮会成对出现，
-        // 两行同义记录纯占预算）——外层的描述已含子层文案
+        // form / uploads 视图：嵌套 button 只收最外层（包装器与文案按钮会成对
+        // 出现，两行同义记录纯占预算）——外层的描述已含子层文案。uploads 同理：
+        // 上传按钮壳与内层按钮成对出现时只留最外层壳。嵌套关系按 composed
+        // tree 判定（影子树里的按钮同样算内层）。
+        const nestedInButton = ((): boolean => {
+          if (el.localName !== 'button') return false;
+          for (let node = composedParent(el); node; node = composedParent(node))
+            if (node.localName === 'button') return true;
+          return false;
+        })();
         if (
-          mode === 'form' &&
-          el.localName === 'button' &&
-          el.closest('button') &&
-          el.closest('button') !== el
+          (mode === 'form' || mode === 'uploads') &&
+          nestedInButton
         )
           return;
         if (
           results.has(el) ||
           // form 视图保留禁用/失效控件：表单盘点需要看到「字段存在但当前
           // 不可填」——交互层的 NOT_ACTIONABLE 仍会在操作时兜底拒绝。
+          // uploads 同口径：禁用的上传控件也是「页面存在上传能力」的事实。
           (mode !== 'structure' &&
             mode !== 'form' &&
+            mode !== 'uploads' &&
             (el.matches(':disabled') ||
               el.closest(
                 '[inert],[aria-disabled="true"],[data-disabled]:not([data-disabled="false"])',
@@ -2182,24 +2551,32 @@ export function elementScanPayload(
           );
         } else {
           record =
-            mode === 'inputs'
-              ? this.buildInputRecord(el, regex, xpathNodes)
-              : mode === 'form'
-                ? this.buildInputRecord(el, regex, xpathNodes, true) ||
-                  this.buildButtonRecord(el, regex, xpathNodes)
-                : mode === 'controls'
-                  ? this.buildInputRecord(el, regex, xpathNodes) ||
+            mode === 'uploads'
+              ? this.buildUploadRecord(el, regex, xpathNodes)
+              : mode === 'inputs'
+                ? this.buildInputRecord(el, regex, xpathNodes)
+                : mode === 'form'
+                  ? this.buildInputRecord(el, regex, xpathNodes, true) ||
                     this.buildButtonRecord(el, regex, xpathNodes)
-                  : this.buildButtonRecord(el, regex, xpathNodes);
+                  : mode === 'controls'
+                    ? this.buildInputRecord(el, regex, xpathNodes) ||
+                      this.buildButtonRecord(el, regex, xpathNodes)
+                    : this.buildButtonRecord(el, regex, xpathNodes);
         }
-        if (record && mode === 'form')
+        if (
+          record &&
+          (mode === 'form' || mode === 'uploads')
+        )
           record.y = Math.round(
             el.getBoundingClientRect().top + window.scrollY,
           );
         if (
           record &&
+          // uploads 与 form 同口径：禁用的上传控件也是「页面存在上传能力」的事实，
+          // 盘点不做操作层过滤（set_files 对禁用目标另行拒绝）
           (mode === 'structure' ||
             mode === 'form' ||
+            mode === 'uploads' ||
             !registry!.describe!(el).states.disabled)
         )
           results.set(el, record);
@@ -2317,6 +2694,60 @@ export function elementScanPayload(
         if (xpathNodes) {
           xpathNodes.forEach((el) => register(el));
         }
+      } else if (mode === 'uploads') {
+        // 上传控件盘点（browser_upload(action="scan") 的感知面）：一键收集
+        // 全页上传面——隐藏 file input（自定义包壳常态）+ 拖拽区容器 + 上传
+        // 按钮壳 + label 关联面。候选宽进：噪声由后置分类闸门按「内嵌/关联
+        // input、原生拖拽属性、上传语义文案 + 可点击」严出（与既有
+        // file_upload_getter 的 isValidUploadElement 同口径）。
+        queryAll(
+          [
+            'input[type="file"]',
+            // 拖拽区容器（class / data / aria / 原生拖拽回调）
+            '[class*="dropzone"]',
+            '[class*="drop-zone"]',
+            '[class*="file-drop"]',
+            '[class*="upload-area"]',
+            '[class*="drag-drop"]',
+            '[class*="uploader"]',
+            '[class*="upload-drag"]',
+            '[class*="dragContainer"]',
+            '[data-dropzone]',
+            '[data-drop]',
+            '[data-upload]',
+            '[data-file-drop]',
+            '[aria-label*="upload" i]',
+            '[aria-label*="上传"]',
+            '[aria-label*="拖拽"]',
+            '[aria-label*="附件"]',
+            '[aria-label*="选择文件"]',
+            '[title*="upload" i]',
+            '[title*="上传"]',
+            '[title*="选择文件"]',
+            '[ondrop]',
+            '[ondragover]',
+            '[ondragenter]',
+            // 上传按钮壳（自定义组件包壳：选择文件 / 上传 / 导入…）
+            '[class*="upload"]',
+            '[class*="file-select" i]',
+            '[class*="file-picker" i]',
+            '[class*="choose-file"]',
+            '[class*="selectFile"]',
+            '[class*="attach"]',
+            '[data-testid*="upload" i]',
+            '[data-testid*="file" i]',
+            // 不收 label[for] / label:has(input)：label 只是 file input 的代理面，
+            // 关联关系由下方分类闸门从 input 一侧建立（input.labels），把全页
+            // label 收进来只会给表单页制造噪声候选
+            'button',
+            '[role="button"]',
+            '[onclick]',
+            'input[type="button"]',
+          ].join(','),
+        ).forEach((el) => register(el));
+        if (xpathNodes) {
+          xpathNodes.forEach((el) => register(el));
+        }
       } else if (mode === 'form') {
         // 表单视图：字段（含只读/隐藏/禁用——盘点不做过滤）+ 语义按钮（保存/
         // 添加/删除/导航）+ 复选 label（状态宿主的可见表面）+ 分区标题脚手架。
@@ -2365,9 +2796,12 @@ export function elementScanPayload(
           ...semantics,
           ...semantics.states,
         };
-        // section 是 form 视图的分组脚手架（type 固定），不参与语义类型改写
+        // section 是 form 视图的分组脚手架（type 固定），不参与语义类型改写；
+        // uploads 的 type（input_file / upload_dropzone / upload_button）是
+        // 后置分类闸门的定型结果，同样不许被语义类别改写
         if (
           record.type !== 'section' &&
+          mode !== 'uploads' &&
           (!['native', 'generic'].includes(semantics.evidence) ||
             semantics.category === 'close')
         )
@@ -2390,6 +2824,11 @@ export function elementScanPayload(
         )
           record.matchedRegex = true;
       }
+
+      // ── uploads 后置分类闸门（宽进严出，browser_upload(action="scan")）──────
+      // 采集阶段按选择器宽进（全部 button、[role=button]、带 upload/drop 字样的
+      // 容器…），这里负责「每处上传面恰好一行、无上传语义的不出行」。
+      if (mode === 'uploads') this.classifyUploads(list, regex, xpathNodes);
       const hasFilter = regex !== null || xpathNodes !== null;
 
       list.forEach((record) => {

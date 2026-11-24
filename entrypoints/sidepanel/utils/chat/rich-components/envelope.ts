@@ -4,7 +4,7 @@
  * 模型只被要求写「一张表」：{"type":...,"title":...,"columns":[...],"rows":[[...]]}。
  * 本模块负责把各种合理偏差归一到同一份 NormalizedEnvelope——净化、校验、
  * 兜底全在此层完成，下游（derive-chart / component-blocks）拿到的数据
- * 恒定干净，不再各自防御。
+ * 恒定干净，不再各自防御。可选的标量字段：source / kind / unit / max（bars 满格）。
  *
  * ==================== 容错策略（宽容输入 / 严格输出） ====================
  *
@@ -56,7 +56,7 @@ const MAX_SOURCE_CHARS = 200;
 
 export type RichCell = string | number | boolean | null;
 
-export type RichEnvelopeType = 'chart' | 'stat' | 'table' | 'timeline' | 'tree' | 'insight';
+export type RichEnvelopeType = 'chart' | 'stat' | 'table' | 'timeline' | 'tree' | 'insight' | 'bars';
 
 /** 归一化后的信封：下游可信任的结构（字段齐全、行列对齐、单元格类型收敛） */
 export interface NormalizedEnvelope {
@@ -72,6 +72,11 @@ export interface NormalizedEnvelope {
   kind: string;
   /** 数值轴单位（chart 轴名 / 展示后缀；空串 = 未提供） */
   unit: string;
+  /**
+   * 数值满格（bars 用）：可选字段 max 的归一结果；0 = 未声明（bars 按 100 满格，
+   * 或在全部取值都是 0~1 小数时按 1 满格）。非正数 / 不可解析一律视为未声明。
+   */
+  max: number;
   columns: string[];
   rows: RichCell[][];
 }
@@ -334,6 +339,10 @@ export function parseRichEnvelope(raw: string): EnvelopeParseResult {
   const source = typeof root.source === 'string' ? clampText(root.source.trim(), MAX_SOURCE_CHARS) : '';
   const kind = typeof root.kind === 'string' ? clampText(root.kind.trim().toLowerCase(), MAX_AUX_CHARS) : '';
   const unit = typeof root.unit === 'string' ? clampText(root.unit.trim(), MAX_AUX_CHARS) : '';
+  // max：只认正数（数字或数值串）；其余一律按未声明（0）处理
+  const maxRaw = root.max;
+  const maxParsed = typeof maxRaw === 'number' || typeof maxRaw === 'string' ? coerceNumber(maxRaw) : null;
+  const max = maxParsed !== null && maxParsed > 0 ? maxParsed : 0;
 
   return {
     ok: true,
@@ -343,6 +352,7 @@ export function parseRichEnvelope(raw: string): EnvelopeParseResult {
       source,
       kind,
       unit,
+      max,
       columns,
       rows,
     },
