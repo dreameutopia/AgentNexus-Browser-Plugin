@@ -17,6 +17,8 @@ import { VisionActionHandler } from '../vision/vision-action-handler';
 import { ScreenShareSignalHandler } from '../screen-share/signal-handler';
 import { WebRTCSignalType } from '../screen-share/types';
 import { toolRegistry } from '../tools/tool-registry';
+import { HostSessionManager } from '../host-session/host-session-manager';
+import { LeaseManager } from '../host-session/lease-manager';
 import {
   WebSocketMessage,
   WebSocketConfig,
@@ -30,12 +32,15 @@ import {
   ConnectionStatus,
   DEFAULT_WEBSOCKET_CONFIG,
   DEFAULT_FRONTEND_RELAY_PORT,
+  HOST_CAPABILITIES,
 } from './websocket-types';
 
 class BackgroundWebSocket {
   private client!: WebSocketClient;
   private toolExecutor!: ToolExecutor;
   private fileHandler!: FileHandler;
+  private hostSession!: HostSessionManager;
+  private hostLease!: LeaseManager;
   private visionActionHandler!: VisionActionHandler;
   private screenShareHandler!: ScreenShareSignalHandler;
   private isRegistered = false;
@@ -86,12 +91,25 @@ class BackgroundWebSocket {
     } else {
       const browserUuid = await resolveBrowserUuid();
       url = `ws://localhost:${DEFAULT_FRONTEND_RELAY_PORT}`;
-      relayConfig = { browserUuid, pluginVersion: __APP_VERSION__ || '0.0.0' };
+      relayConfig = {
+        browserUuid,
+        pluginVersion: __APP_VERSION__ || '0.0.0',
+        // 可选能力：CLI 依赖这些通道落地宿主会话工作区；桌面端忽略
+        capabilities: [...HOST_CAPABILITIES],
+      };
       console.log(`[BackgroundWebSocket] 前端中转模式: uuid=${browserUuid}`);
     }
 
     // 创建 WebSocket 客户端
     this.client = new WebSocketClient({ url, relay: relayConfig });
+
+    // 宿主会话（CLI 可选能力）：为工作区工具提供 chatId
+    this.hostSession = new HostSessionManager(
+      this.client,
+      sessionId => this.hostLease?.touchBySession(sessionId),
+    );
+    this.hostLease = new LeaseManager(this.hostSession, this.client);
+    void this.hostLease.restore();
 
     // 创建工具执行器
     this.toolExecutor = new ToolExecutor(this.client);
@@ -156,6 +174,11 @@ class BackgroundWebSocket {
       console.log('[BackgroundWebSocket] 中转要求重注册');
       this.isRegistered = false;
       this.registerTools();
+    });
+
+    // 宿主会话上传文件（CLI -> 插件工作区）：仅在有 pending push 时消费
+    this.client.on(WebSocketEventType.BINARY_RECEIVED, (buffer: ArrayBuffer) => {
+      this.hostSession.handleBinary(buffer);
     });
   }
 
@@ -254,6 +277,22 @@ class BackgroundWebSocket {
         this.handleVisionActionRequest(message as WebSocketMessage<VisionActionPayload>);
         break;
 
+      // 宿主会话（CLI 可选能力）：老后端不会下发这些消息
+      case MessageType.HOST_SESSION_OPEN:
+      case MessageType.HOST_SESSION_CLOSE:
+      case MessageType.HOST_WORKSPACE_LIST:
+      case MessageType.HOST_WORKSPACE_READ:
+      case MessageType.HOST_FILE_PUSH:
+        void this.hostSession.handleMessage(message);
+        break;
+
+      case MessageType.HOST_LEASE_ACQUIRE:
+      case MessageType.HOST_LEASE_TOUCH:
+      case MessageType.HOST_LEASE_RELEASE:
+      case MessageType.HOST_LEASE_STATUS:
+        void this.hostLease.handleMessage(message);
+        break;
+
       // WebRTC 屏幕共享信令（后端 → 插件）
       case WebRTCSignalType.START_BROADCAST_REQUEST:
       case WebRTCSignalType.START_BROADCAST:
@@ -339,8 +378,36 @@ class BackgroundWebSocket {
   private async handleToolExecutionRequest(
     message: WebSocketMessage<ToolExecutionPayload>
   ): Promise<void> {
+    const chatId = message.payload?.chatId;
+    if (chatId?.startsWith('anx-host-') && !this.hostLease.isChatLeased(chatId)) {
+      // 执行凭证已过期或被释放：拒绝调用，CLI 会重新申请
+      if (message.correlationId) {
+        this.client.send({
+          type: MessageType.TOOL_EXECUTION_RESPONSE,
+          correlationId: message.correlationId,
+          payload: {
+            success: false,
+            error: '[LEASE_EXPIRED] 执行凭证已过期（15 分钟内无活动），请重新申请执行权限',
+          },
+        });
+      }
+      return;
+    }
+    if (chatId) this.hostLease.touchByChatId(chatId);
     await this.toolExecutor.handleToolExecutionRequest(message);
   }
+
+  /** 侧边栏查询执行租约 */
+  getLeaseSnapshot() {
+    return this.hostLease?.snapshot() ?? null;
+  }
+
+  /** 侧边栏强制释放执行权限 */
+  async forceReleaseLease(): Promise<void> {
+    await this.hostLease?.forceRelease();
+  }
+
+  /** 插件重新连接时租约仍以插件内存为准，无需额外同步 */
 
   /**
    * 处理视觉操作请求

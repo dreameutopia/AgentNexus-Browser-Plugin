@@ -267,6 +267,8 @@ export class WebSocketClient {
           pluginVersion: this.config.relay.pluginVersion,
           userAgent: navigator.userAgent,
           platform: navigator.platform || '',
+          // 可选能力声明：老连接方忽略该字段；CLI 据此启用宿主会话/文件通道
+          capabilities: this.config.relay.capabilities ?? [],
         },
       };
       this.ws.send(JSON.stringify(hello));

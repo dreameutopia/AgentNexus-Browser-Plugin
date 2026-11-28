@@ -23,6 +23,10 @@ export class ToolExecutor {
   private readonly completed = new Map<string,ToolExecutionResponsePayload>();
   cancel(id: string): void { this.running.get(id)?.abort('cancelled'); }
 
+  /**
+   * chatId 只从请求 payload 读取：CLI 会显式携带，插件自身的侧边栏/后端路径不带，
+   * 因此不会把 CLI 执行上下文串到其他调用上。
+   */
   constructor(client: WebSocketClient) {
     this.client = client;
   }
@@ -68,11 +72,13 @@ export class ToolExecutor {
         throw new Error(`工具不存在: ${toolName}`);
       }
 
+      const chatId = payload.chatId;
       // 执行工具
       const result = await handleCallTool({
         name: toolName,
         args: args,
         context: {signal:controller.signal,requestId:correlationId,
+          ...(chatId ? {chatId} : {}),
           ...(payload.connectorId !== undefined ? {browserScope:{mode:'bound-window' as const,windowId:payload.connectorWindowId!}} : {})},
       });
 

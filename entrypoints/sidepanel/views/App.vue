@@ -781,6 +781,9 @@
     <!-- interact 询问弹窗（模型提问/授权征询；弹窗 + 悬浮球最小化，超时自动收敛） -->
     <InteractDialog />
 
+    <!-- CLI 执行租约：本地 CLI 持有执行权限时显示遮罩（执行 ID + 过期倒计时） -->
+    <HostLeaseOverlay />
+
     <!-- 全局点击监听器（胶囊条管理弹层固定展示时同样纳入遮罩，点任意处关闭） -->
     <div v-if="showModeSelector || showModelSelectorMenu || showComposerAddMenu || selectionStripPinned" class="overlay" @click="closeAllPanels"></div>
   </div>
@@ -809,6 +812,7 @@ import { userVisibleImageRefs } from '../core/context/transcript-engine';
 import { SettingsModal, AsrConfigPrompt, DeepSearchWarning } from '../components/modals';
 import { VoiceAssistantCard, VoiceAssistantSettings, VoiceRecordingModal } from '../components/voice';
 import { AiProcessingOverlay, AppDialog, InteractDialog, MessageContainer, WebSocketStatusBar } from '../components/feedback';
+import HostLeaseOverlay from '../components/feedback/HostLeaseOverlay.vue';
 // 全局 Toast（轻量可读提示：反馈落库失败 / 复制失败 / API 错误；宿主见模板 MessageContainer）
 import { message as toast } from '../utils/chat/message';
 import {

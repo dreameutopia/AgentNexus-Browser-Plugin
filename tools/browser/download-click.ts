@@ -7,6 +7,13 @@ import { CONFIRM_GUIDANCE, CONFIRM_PARAMETER_DESCRIPTION } from '../confirmation
 import type { ToolExecutionContext, ToolMetadata } from '../registry';
 import { browserChrome } from './browser-scope';
 import { canRetryDownloadImport, downloadImportStatus, trackDownloadImport, type DownloadImportResult } from './download-import';
+import {
+  isWaitingForSaveLocation,
+  SAVE_LOCATION_ALREADY_ASKED_ACTION,
+  SAVE_LOCATION_ASK_ACTION,
+  SAVE_LOCATION_STALL_MS,
+  SAVE_LOCATION_USER_PROMPT,
+} from './download-stage';
 import { browserInteractTool } from './interact';
 import { textCommand } from './text-runtime';
 
@@ -80,6 +87,7 @@ export class BrowserDownloadClickTool extends BaseBrowserTool {
         '一次点击返回异步下载任务。拿到 UUID downloadId 后只用 action="status" 和该 UUID 续查，浏览器的数字 browserDownloadId 供下载管理器使用。waitSeconds 默认 10、最大 180、0 为立即查询。' +
         '只有 workspaceStatus=imported 且返回 file.path 才可继续读取工作区文件。仅在修复可重试的导入错误后，用同一 UUID 传 retryImport=true 重试读原件；禁止为检查进度或导入失败再次点击。' +
         '小于 100 MB 的文件导入 outputs/。自动保存需关闭浏览器逐文件询问，读取本机原件需开启扩展的文件网址访问。站点自己的保存窗口可能不生成下载条目。' +
+        'status 返回 code=DOWNLOAD_AWAITING_USER_SAVE_LOCATION 表示浏览器弹出了系统级「另存为」窗口、等用户选保存位置（插件无法代为操作）：用返回的 userPrompt 与 askAction 调用 interact 询问用户一次，之后仍用同一 downloadId 续查，不要重复点击下载按钮。' +
         CONFIRM_GUIDANCE,
       parameters: {
         type: 'object',
@@ -292,7 +300,11 @@ export class BrowserDownloadClickTool extends BaseBrowserTool {
   }
 
   private async waitForStatus(id: string, chatId: string, waitSeconds: number, retryImport: boolean, signal?: AbortSignal): Promise<ToolResult> {
-    const deadline = performance.now() + waitSeconds * 1000;
+    const startedAt = performance.now();
+    // 绝对上界：即使为「等用户选保存位置」延长等待，也不得超过 waitSeconds 的
+    // 契约上限（MAX_WAIT_SECONDS），不让这次调用变成一个没有尽头的等待。
+    const hardCap = startedAt + MAX_WAIT_SECONDS * 1000;
+    let deadline = startedAt + waitSeconds * 1000;
     let last: DownloadImportResult | undefined;
     while (true) {
       const remaining = deadline - performance.now();
@@ -311,6 +323,17 @@ export class BrowserDownloadClickTool extends BaseBrowserTool {
       }
       if (!last) throw new DownloadClickError('DOWNLOAD_JOB_NOT_FOUND', '当前会话没有这条跟踪任务。');
       if (waitSeconds === 0 || last.paused || last.workspaceStatus !== 'waiting') return this.formatResult(last);
+      // 浏览器已把「保存位置」的裁量权交给用户（系统级对话框）——此时不会有
+      // 任何进展，再等下去也没用。直接给出阶段结论与求助指令，别让模型空转。
+      if (last.stage === 'awaiting_user_save_location') return this.formatResult(last);
+      // 尚未到阈值：把等待窗口延到阈值那一刻，好让**一次** status 就能拿到
+      // 「需要用户协助」的结论，而不是让模型反复轮询自己猜。
+      if (isWaitingForSaveLocation(last)) {
+        const untilThreshold = SAVE_LOCATION_STALL_MS - (last.targetPathPendingMs ?? 0);
+        if (untilThreshold > 0) {
+          deadline = Math.min(Math.max(deadline, performance.now() + untilThreshold), hardCap);
+        }
+      }
       await delay(Math.max(0, Math.min(500, deadline - performance.now())), signal);
     }
   }
@@ -319,6 +342,22 @@ export class BrowserDownloadClickTool extends BaseBrowserTool {
     const { downloadState, workspaceStatus } = result;
     if (workspaceStatus === 'imported') {
       return this.createSuccessResponse({ ...result, code: 'DOWNLOAD_IMPORTED', waitTimedOut, files: [result.file] }, '已下载并导入当前会话');
+    }
+    // 卡在「等用户选保存位置」：这是本工具唯一需要**用户动手**的阶段。
+    // 载荷里带上 interact 的完整参数（question / context / options）与调用
+    // 指令——模型照抄即可发起询问，不必自己编措辞（编错了会丢掉「已选好位置」
+    // 这条最省事的答复路径）。
+    if (result.stage === 'awaiting_user_save_location') {
+      const message = '浏览器已建立下载条目，但一直没确定保存位置、也没收到任何数据：通常是浏览器弹出了「另存为」窗口（Windows 上就是文件资源管理器）在等用户选位置。';
+      return this.createSuccessResponse({
+        ...result,
+        code: 'DOWNLOAD_AWAITING_USER_SAVE_LOCATION',
+        waitTimedOut,
+        importRetryAvailable: false,
+        ...(result.askUserAction
+          ? { userPrompt: SAVE_LOCATION_USER_PROMPT, askAction: SAVE_LOCATION_ASK_ACTION }
+          : { userPromptedAlready: true, askAction: SAVE_LOCATION_ALREADY_ASKED_ACTION }),
+      }, message);
     }
     let code: string;
     let message: string;

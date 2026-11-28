@@ -98,6 +98,10 @@
       "runtimeExecutable": "node",
       "runtimeArgs": [".preview/server.mjs", ".", "4175"],
       "port": 4175
+    },
+    {
+      "name": "host-lease-preview",
+      "url": "http://localhost:4173/.preview/host-lease-preview.html"
     }
   ]
 }

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>CLI 执行权限占用浮层预览</title>
+<!-- 二次确认样式：与 AppDialog.vue 同一份生产 app-dialog.css -->
+<link rel="stylesheet" href="../entrypoints/sidepanel/components/feedback/app-dialog.css">
+<!-- 浮层本体样式：由构建脚本从 HostLeaseOverlay.vue 的 <style> 抽出 -->
+<link rel="stylesheet" href="../node_modules/.cache/host-lease-overlay.css">
+<style>
+  /* 预览页画布：贴近侧边栏的浅色底，浮层 fixed 全屏盖在其上 */
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: #f4f5f7;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  .preview-controls {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px;
+    padding: 10px 14px;
+    border: 1px solid #e4e2de;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 8px 24px rgba(41, 40, 36, 0.12);
+    font-size: 12px;
+    z-index: 12000; /* 高于 AppDialog(11000)，控制条始终可点 */
+  }
+  .preview-controls button {
+    padding: 6px 12px;
+    border: 1px solid #e4e2de;
+    border-radius: 8px;
+    background: #fff;
+    font: inherit;
+    cursor: pointer;
+  }
+  .preview-controls button:hover { background: #f3f1ed; }
+  #lease-hint {
+    position: fixed;
+    left: 50%;
+    bottom: 64px;
+    transform: translateX(-50%);
+    margin: 0;
+    font-size: 12px;
+    color: #787671;
+    z-index: 12000;
+  }
+</style>
+</head>
+<body>
+<div id="lease-root"></div>
+
+<!-- 控制条：压警告态 / 重置 lease（解除后浮层消失时用来恢复） -->
+<div class="preview-controls">
+  <button type="button" onclick="__leaseShort()">压到 45s 警告态</button>
+  <button type="button" onclick="__leaseReset()">重置 lease</button>
+</div>
+<p id="lease-hint"></p>
+
+<script src="../node_modules/.cache/host-lease-preview.js"></script>
+</body>
+</html>

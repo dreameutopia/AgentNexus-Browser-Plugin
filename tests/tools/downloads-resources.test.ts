@@ -16,6 +16,7 @@ import { readWorkspaceOutput } from '../../utils/python-workspace/store';
 import { BrowserDownloadsTool } from '../../tools/browser/downloads';
 import { browserDownloadClickTool } from '../../tools/browser/download-click';
 import { DOWNLOAD_IMPORT_LIMIT, initDownloadImport, trackDownloadImport } from '../../tools/browser/download-import';
+import { SAVE_LOCATION_STALL_MS, resolveDownloadStage } from '../../tools/browser/download-stage';
 import { browserInteractTool } from '../../tools/browser/interact';
 import { cdpSession } from '../../tools/browser/cdp-session';
 import { BrowserResourcesTool } from '../../tools/browser/resources';
@@ -618,6 +619,110 @@ console.log('[downloads-resources] 下载管理器与资源捕获工具契约通
     browserInteractTool.execute = originalInteract;
     cdpSession.attach = originalAttach;
     globalThis.setTimeout = originalTimer;
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// ==================== 「等用户选保存位置」的阶段判定 ====================
+
+// 纯函数层：阶段判定的优先级与保守性（宁晚报不误报）。
+{
+  const stalled = {
+    downloadState: 'in_progress', workspaceStatus: 'waiting',
+    targetPathResolved: false, targetPathPendingMs: SAVE_LOCATION_STALL_MS,
+  };
+  assert.equal(resolveDownloadStage(stalled), 'awaiting_user_save_location', '路径未定且持续到阈值 → 等用户选位置');
+  assert.equal(resolveDownloadStage({ ...stalled, targetPathPendingMs: SAVE_LOCATION_STALL_MS - 1 }), 'downloading',
+    '未到阈值不算等用户（避免刚创建就误报）');
+  assert.equal(resolveDownloadStage({ ...stalled, targetPathResolved: true }), 'downloading',
+    '路径已确定 → 只是慢，不打扰用户');
+  assert.equal(resolveDownloadStage({ ...stalled, targetPathResolved: true, stalledMs: SAVE_LOCATION_STALL_MS }),
+    'stalled_no_progress', '路径已确定但零字节很久 → 中性事实，不打扰用户');
+  assert.equal(resolveDownloadStage({ ...stalled, paused: true }), 'paused', '浏览器报告暂停时以暂停为准');
+  assert.equal(resolveDownloadStage({ ...stalled, downloadState: 'complete' }), 'importing', '完成后进入导入阶段');
+  assert.equal(resolveDownloadStage({ ...stalled, downloadState: 'interrupted' }), 'interrupted', '中断优先于一切');
+  assert.equal(resolveDownloadStage({ ...stalled, workspaceStatus: 'imported' }), 'imported', '已导入优先于进行中');
+  assert.equal(resolveDownloadStage({ downloadState: 'missing', workspaceStatus: 'unavailable' }), 'unknown', '条目查不到 → unknown');
+}
+
+// 集成层：走真实工具链路，验证「停滞到阈值 → 返回阶段 + 求助载荷」、
+// 「同一任务只求助一次」，以及路径已确定时**不**误报。
+{
+  const original = { ...chromeStub };
+  const originalFetch = globalThis.fetch;
+  const storage: Record<string, unknown> = {};
+  let item: chrome.downloads.DownloadItem = {
+    id: 601, state: 'in_progress', startTime: new Date().toISOString(),
+    // 路径尚未确定（Chromium 在「另存为」窗口期间就是这样）+ 一个字节都没收到
+    filename: '', fileSize: 0, bytesReceived: 0, totalBytes: -1, exists: false,
+    danger: 'safe', incognito: false, paused: false,
+  } as chrome.downloads.DownloadItem;
+
+  try {
+    chromeStub.runtime = { getManifest: () => ({}), onStartup: { addListener() {} } };
+    chromeStub.storage = { local: {
+      get: async (keys: string | string[]) => structuredClone(
+        Object.fromEntries((typeof keys === 'string' ? [keys] : keys).map(key => [key, storage[key]])),
+      ),
+      set: async (updates: Record<string, unknown>) => { Object.assign(storage, structuredClone(updates)); },
+    } };
+    chromeStub.alarms = {
+      onAlarm: { addListener() {} },
+      get: async () => undefined,
+      create: async () => {},
+      clear: async () => {},
+    };
+    chromeStub.extension = { isAllowedFileSchemeAccess: async () => true };
+    chromeStub.downloads = {
+      search: async (query: chrome.downloads.DownloadQuery) => (query.id === item.id ? [item] : []),
+    };
+
+    const tracked = await trackDownloadImport(item, resourceChatId);
+    const status = (waitSeconds: number) =>
+      browserDownloadClickTool.execute({ action: 'status', downloadId: tracked.downloadId, waitSeconds }, { chatId: resourceChatId });
+
+    // 未到阈值：只是「传输中」，不打扰用户。
+    const early = await status(0);
+    assert.equal(early.data.code, 'DOWNLOAD_IN_PROGRESS');
+    assert.equal(early.data.stage, 'downloading');
+    assert.equal(early.data.targetPathResolved, false);
+    assert.equal(early.data.askUserAction, false, '未到阈值不触发求助');
+
+    // 把插件侧的观察时刻回拨到阈值之前，模拟「弹窗已经挂了 30 秒」。
+    const jobKey = `browser-download-task:${tracked.downloadId}`;
+    const job = storage[jobKey] as { observedAt?: number };
+    job.observedAt = Date.now() - SAVE_LOCATION_STALL_MS - 1000;
+    storage[jobKey] = job;
+
+    const stalled = await status(0);
+    assert.equal(stalled.data.stage, 'awaiting_user_save_location');
+    assert.equal(stalled.data.code, 'DOWNLOAD_AWAITING_USER_SAVE_LOCATION');
+    assert.equal(stalled.data.askUserAction, true, '首次命中应请求用户协助');
+    assert.equal(stalled.data.targetPathResolved, false, '如实上报路径未定');
+    assert.ok(stalled.data.targetPathPendingMs >= SAVE_LOCATION_STALL_MS, '如实上报路径未定的持续时长');
+    // 求助载荷自带 interact 的完整参数，模型照抄即可，不必自己编措辞。
+    assert.ok(stalled.data.userPrompt?.question, '载荷带 question');
+    assert.ok(stalled.data.userPrompt?.options?.length, '载荷带候选选项');
+    assert.ok(stalled.data.askAction, '载荷带调用指令');
+    assert.equal(stalled.data.userPromptedAlready, undefined, '首次命中不应标记为已问过');
+
+    // 同一任务只求助一次：再次查询仍如实上报阶段，但不再附求助载荷。
+    const again = await status(0);
+    assert.equal(again.data.stage, 'awaiting_user_save_location', '阶段始终如实上报');
+    assert.equal(again.data.askUserAction, false, '同一任务不重复求助');
+    assert.equal(again.data.userPrompt, undefined, '不重复给出求助载荷');
+    assert.equal(again.data.userPromptedAlready, true);
+
+    // 路径已确定（用户已选好位置）→ 退回普通传输中，不再打扰用户。
+    item = { ...item, filename: 'C:/Downloads/report.txt', bytesReceived: 10, totalBytes: 100 };
+    const resolved = await status(0);
+    assert.equal(resolved.data.stage, 'downloading');
+    assert.equal(resolved.data.targetPathResolved, true);
+    assert.equal(resolved.data.code, 'DOWNLOAD_IN_PROGRESS');
+    assert.equal(resolved.data.userPrompt, undefined, '路径已确定时不带求助载荷');
+  } finally {
+    Object.assign(chromeStub, original);
+    for (const key of Object.keys(chromeStub)) if (!(key in original)) delete chromeStub[key];
     globalThis.fetch = originalFetch;
   }
 }

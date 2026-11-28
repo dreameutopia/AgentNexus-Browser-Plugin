@@ -18,6 +18,27 @@ export enum MessageType {
   TOOL_EXECUTION_CANCEL = 'TOOL_EXECUTION_CANCEL',
   VISION_ACTION = 'VISION_ACTION',
   FILE_SEND_ERROR = 'FILE_SEND_ERROR',
+
+  // ===== 宿主会话（可选能力，CLI 新增；老后端不会下发） =====
+  HOST_SESSION_OPEN = 'HOST_SESSION_OPEN',
+  HOST_SESSION_CLOSE = 'HOST_SESSION_CLOSE',
+  HOST_WORKSPACE_LIST = 'HOST_WORKSPACE_LIST',
+  HOST_WORKSPACE_READ = 'HOST_WORKSPACE_READ',
+  HOST_FILE_PUSH = 'HOST_FILE_PUSH',
+  HOST_SESSION_OPENED = 'HOST_SESSION_OPENED',
+  HOST_SESSION_CLOSED = 'HOST_SESSION_CLOSED',
+  HOST_WORKSPACE_LIST_RESULT = 'HOST_WORKSPACE_LIST_RESULT',
+  HOST_FILE_PUSH_RESULT = 'HOST_FILE_PUSH_RESULT',
+
+  // ===== 执行租约（4 位执行 ID，15 分钟空闲过期） =====
+  HOST_LEASE_ACQUIRE = 'HOST_LEASE_ACQUIRE',
+  HOST_LEASE_TOUCH = 'HOST_LEASE_TOUCH',
+  HOST_LEASE_RELEASE = 'HOST_LEASE_RELEASE',
+  HOST_LEASE_STATUS = 'HOST_LEASE_STATUS',
+  HOST_LEASE_ACQUIRED = 'HOST_LEASE_ACQUIRED',
+  HOST_LEASE_DENIED = 'HOST_LEASE_DENIED',
+  HOST_LEASE_RELEASED = 'HOST_LEASE_RELEASED',
+  HOST_LEASE_STATUS_RESULT = 'HOST_LEASE_STATUS_RESULT',
 }
 
 // ============ 通用消息结构 ============
@@ -78,6 +99,8 @@ export interface ToolExecutionPayload {
   connectorWindowId?: number;
   toolName: string;
   arguments: Record<string, any>;
+  /** 可选：宿主会话 id（CLI 注入；桌面端/后端不会下发） */
+  chatId?: string;
 }
 
 /**
@@ -174,6 +197,8 @@ export interface WebSocketConfig {
   relay?: {
     browserUuid: string;
     pluginVersion: string;
+    /** 可选能力声明（随 PLUGIN_HELLO 上报；老连接方忽略） */
+    capabilities?: readonly string[];
   };
 }
 
@@ -190,3 +215,63 @@ export const DEFAULT_FRONTEND_RELAY_PORT = 52715;
 /** 中转下行消息类型 */
 export const RELAY_DOWNLINK_FRAME = 'RELAY_DOWNLINK_FRAME';
 export const RELAY_REQUEST_REREGISTER = 'RELAY_REQUEST_REREGISTER';
+
+/** 插件支持的宿主会话能力（随 PLUGIN_HELLO 上报，CLI 据此启用工作区通道） */
+export const HOST_CAPABILITIES = ['host-session', 'file-push', 'workspace-pull', 'chat-context', 'lease'] as const;
+
+/** 执行租约：最后一次工具调用/采集后 15 分钟无活动即过期 */
+export const LEASE_TTL_MS = 15 * 60 * 1000;
+export const EXECUTION_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export interface LeaseInfoPayload {
+  executionId: string;
+  sessionId: string;
+  chatId: string;
+  title: string;
+  workspaceRoot: string;
+  acquiredAt: number;
+  lastActivityAt: number;
+  expiresAt: number;
+  ttlMs: number;
+}
+
+export interface LeaseAcquirePayload {
+  executionId?: string;
+  workspaceRoot: string;
+  title?: string;
+}
+
+export interface LeaseDeniedPayload {
+  code: 'LEASE_HELD' | 'SIDEPANEL_BUSY' | 'INVALID_WORKSPACE' | 'UNSUPPORTED';
+  message: string;
+  holder?: LeaseInfoPayload;
+}
+
+/** 侧边栏查询执行租约（chrome.runtime 消息） */
+export const HOST_LEASE_QUERY = 'HOST_LEASE_QUERY';
+export const HOST_LEASE_SELF_RELEASE = 'HOST_LEASE_SELF_RELEASE';
+/** chrome.storage.session 中的租约快照键 */
+export const HOST_LEASE_STORAGE_KEY = 'ANX_HOST_LEASE';
+
+export interface HostSessionOpenPayload {
+  sessionId: string;
+  title?: string;
+  workspaceRoot?: string;
+}
+
+export interface HostWorkspaceListPayload {
+  sessionId: string;
+}
+
+export interface HostWorkspaceReadPayload {
+  sessionId: string;
+  path: string;
+}
+
+export interface HostFilePushPayload {
+  sessionId: string;
+  path: string;
+  name?: string;
+  size: number;
+  mtime?: number;
+}

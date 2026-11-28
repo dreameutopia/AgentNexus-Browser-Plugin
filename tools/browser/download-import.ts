@@ -4,6 +4,7 @@ import { truncateWorkspaceName, WorkspaceMissingChatError } from '@/utils/python
 import { saveWorkspaceOutput } from '@/utils/python-workspace/store';
 import { withNamedLock } from '@/utils/shared/async-lock';
 import { withDeadline } from '../common/frame-read';
+import { resolveDownloadStage, type DownloadStage } from './download-stage';
 
 export const DOWNLOAD_IMPORT_LIMIT = 100_000_000;
 const PREFIX = 'browser-download-task:';
@@ -37,6 +38,19 @@ export type DownloadImportResult = WorkspaceResult & {
   totalBytes?: number;
   progressPercent?: number;
   canResume?: boolean;
+  /** 插件侧观察到的下载阶段（单一事实源：download-stage.ts） */
+  stage: DownloadStage;
+  /** 零字节停滞时长（毫秒）；非停滞时为 0 */
+  stalledMs: number;
+  /** 目标路径尚未确定的持续时长（毫秒）；路径已确定时为 0 */
+  targetPathPendingMs: number;
+  /** 浏览器是否已确定目标保存路径（false = 尚未确定） */
+  targetPathResolved: boolean;
+  /**
+   * 是否应当让模型去问用户一次（同一任务只提示一次）。
+   * 由插件侧持久化标记保证「同一问题不重复问」。
+   */
+  askUserAction: boolean;
 };
 
 interface DownloadImportJob {
@@ -47,6 +61,21 @@ interface DownloadImportJob {
   incognito: boolean;
   revision: number;
   result?: DownloadImportResult;
+  /**
+   * 插件侧首次观察到该下载条目的时刻（epoch ms）。
+   *
+   * 停滞时长以**它**为基准而不是浏览器的 startTime：浏览器的 startTime 是
+   * 网络请求发出的时刻，若源站迟迟不回响应头，它会远早于下载条目真正出现
+   * （也就远早于「另存为」窗口弹出）。用观察时刻做基准，判定只会**偏晚**
+   * 不会偏早——宁可晚报也不误报。
+   */
+  observedAt?: number;
+  /**
+   * 是否已经就「等待用户选择保存位置」向用户求助过。
+   * 持久化这一位，保证**同一个下载任务只求助一次**——模型问过之后继续查
+   * status 即可，不会被反复弹窗打扰。
+   */
+  userPrompted?: boolean;
 }
 
 function filenameOf(path: string): string {
@@ -91,6 +120,7 @@ export async function trackDownloadImport(item: chrome.downloads.DownloadItem, c
     }
     const job: DownloadImportJob = {
       id: crypto.randomUUID(), chatId, browserDownloadId: item.id, startTime: item.startTime, incognito: item.incognito, revision: 0,
+      observedAt: Date.now(),
     };
     const pending = [...(data[PENDING_KEY] ?? []), job.id];
     await syncAlarm(pending);
@@ -153,11 +183,46 @@ async function importOriginal(
 
 function snapshot(job: DownloadImportJob, item?: chrome.downloads.DownloadItem, workspace?: WorkspaceResult): DownloadImportResult {
   const ids = { downloadId: job.id, browserDownloadId: job.browserDownloadId };
-  if (!item) return { ...ids, downloadState: 'missing', workspaceStatus: 'unavailable', workspaceCode: 'DOWNLOAD_RECORD_MISSING' };
+  if (!item) {
+    return {
+      ...ids,
+      downloadState: 'missing',
+      workspaceStatus: 'unavailable',
+      workspaceCode: 'DOWNLOAD_RECORD_MISSING',
+      stage: 'unknown',
+      stalledMs: 0,
+      targetPathPendingMs: 0,
+      targetPathResolved: false,
+      askUserAction: false,
+    };
+  }
   const bytesReceived = item.bytesReceived >= 0 ? item.bytesReceived : undefined;
   const totalBytes = item.totalBytes >= 0 ? item.totalBytes : undefined;
   const progressPercent = item.state === 'complete' ? 100 : bytesReceived !== undefined && totalBytes
     ? Math.min(100, Math.floor(100 * bytesReceived / totalBytes)) : undefined;
+  // 目标路径是否已确定：扩展 API 的 filename 由 Chromium 的 GetTargetFilePath()
+  // 映射而来，路径未定时为空串（见 download-stage.ts 头注）。
+  const targetPathResolved = Boolean(item.filename);
+  // 持续时长以**插件首次观察到本条目的时刻**（observedAt）为基准，而不是浏览器
+  // 给的 startTime：startTime 是网络请求发出的时刻，源站迟迟不回响应头时它会
+  // 远早于下载条目真正出现（也就远早于「另存为」窗口弹出）。以观察时刻为
+  // 基准，判定只会偏晚不会偏早——宁可晚报也不误报。
+  const observedAt = job.observedAt ?? Date.now();
+  const elapsed = Math.max(0, Date.now() - observedAt);
+  // 路径未定持续了多久（"等用户选保存位置"的主证据）。
+  const targetPathPendingMs = targetPathResolved ? 0 : elapsed;
+  // 零字节停滞时长：只有「仍在传、且一个字节都没收到」时才算；一旦收到过字节
+  // （哪怕后来又停了），stalledMs 归零，避免把正常慢速下载误判成停滞。
+  const stalledMs = item.state === 'in_progress' && item.bytesReceived === 0 ? elapsed : 0;
+  const workspaceStatus = workspace?.workspaceStatus ?? (item.state === 'interrupted' ? 'unavailable' : 'waiting');
+  const stage = resolveDownloadStage({
+    downloadState: item.state,
+    workspaceStatus,
+    paused: item.paused,
+    targetPathResolved,
+    targetPathPendingMs,
+    stalledMs,
+  });
   return {
     ...ids,
     downloadState: item.state,
@@ -170,6 +235,13 @@ function snapshot(job: DownloadImportJob, item?: chrome.downloads.DownloadItem, 
     bytesReceived,
     totalBytes,
     progressPercent,
+    stage,
+    stalledMs,
+    targetPathPendingMs,
+    targetPathResolved,
+    // askUserAction 的权威判定在 settleAskFlag（读存储里的最新标记）；
+    // 这里先按内存快照给出初值，供未经 settle 的路径使用。
+    askUserAction: stage === 'awaiting_user_save_location' && !job.userPrompted,
     ...(workspace ?? { workspaceStatus: item.state === 'interrupted' ? 'unavailable' : 'waiting' }),
   };
 }
@@ -177,6 +249,44 @@ function snapshot(job: DownloadImportJob, item?: chrome.downloads.DownloadItem, 
 async function getNativeItem(job: DownloadImportJob): Promise<chrome.downloads.DownloadItem | undefined> {
   const [item] = await withDeadline(() => chrome.downloads.search({ id: job.browserDownloadId }), 3000, '查询已登记的浏览器下载');
   if (item?.startTime === job.startTime && item.incognito === job.incognito) return item;
+}
+
+/**
+ * 认领「就「等待用户选择保存位置」向用户求助」的机会。
+ *
+ * 返回 true = 本次调用抢到了求助权（此前没人问过）；false = 已经问过了。
+ * 写在 ALARM 锁内并只改一个字段，不动 revision——避免与 setResult 的乐观
+ * 并发检查互相作废（setResult 读到的 revision 必须仍然匹配）。
+ *
+ * 这是**同一个下载任务只求助一次**的唯一保证：工具第一次把求助载荷
+ * （userPrompt / askAction）交给模型时认领，之后同样的状态只会带上
+ * 「已问过，别再问」的说明，不再诱导模型重复弹窗。
+ */
+async function claimUserPrompt(jobId: string): Promise<boolean> {
+  return withNamedLock(ALARM, async () => {
+    const key = PREFIX + jobId;
+    const data = await chrome.storage.local.get(key);
+    const current = data[key] as DownloadImportJob | undefined;
+    if (!current || current.userPrompted) return false;
+    await chrome.storage.local.set({ [key]: { ...current, userPrompted: true } });
+    return true;
+  });
+}
+
+/**
+ * 把「是否该向用户求助」这一位收敛成**只发一次**。
+ *
+ * 观察方（模型）可能反复查同一个任务的状态；若每次都重新附上求助载荷，
+ * 模型就会反复弹窗。认领动作放在插件侧持久化（见 claimUserPrompt），
+ * 保证「同一任务只求助一次」，而阶段本身（stage）始终如实上报。
+ *
+ * 注意：认领读的是**存储里的最新值**而不是内存里的 job 快照——同一任务
+ * 可能被并发查询（后台对账 + 模型查询），只有存储里的标记才是唯一事实源。
+ */
+async function settleAskFlag(job: DownloadImportJob, result: DownloadImportResult): Promise<DownloadImportResult> {
+  if (result.stage !== 'awaiting_user_save_location') return result;
+  const claimed = await claimUserPrompt(job.id);
+  return claimed ? result : { ...result, askUserAction: false };
 }
 
 async function setResult(job: DownloadImportJob, result?: DownloadImportResult): Promise<void> {
@@ -245,7 +355,7 @@ export async function downloadImportStatus(id: string, chatId: string, retryImpo
     await setResult(job);
   }
   if (item?.state !== 'in_progress') void queueReconcile(id);
-  return snapshot(job, item);
+  return settleAskFlag(job, snapshot(job, item));
 }
 
 async function refreshTrackingAlarm(): Promise<void> {

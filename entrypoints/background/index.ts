@@ -12,6 +12,7 @@ import { notesDB, broadcastNotesChanged } from '@/utils/notes-database';
 import { webCaptureToNoteInput } from '@/utils/web-clip';
 import { SCREEN_SHARE_MSG, OffscreenMsgType } from './screen-share/types';
 import { SESSION_BRIDGE_MSG } from '@/utils/sessions/session-bridge';
+import { HOST_LEASE_QUERY, HOST_LEASE_SELF_RELEASE } from './ws/websocket-types';
 import { sweepExpiredArchivedSessions } from '@/utils/sessions/session-archive-sweeper';
 
 
@@ -400,6 +401,18 @@ export default defineBackground(() => {
         busy: requested.length > 0 ? requested.filter(id => busy.has(id)) : [...busy],
       });
       return;
+    }
+
+    // ── CLI 执行租约：侧边栏遮罩查询 / 用户主动解除 ──
+    if (message.type === HOST_LEASE_QUERY) {
+      sendResponse({ ok: true, lease: backgroundWebSocket.getLeaseSnapshot() });
+      return;
+    }
+    if (message.type === HOST_LEASE_SELF_RELEASE) {
+      void backgroundWebSocket.forceReleaseLease()
+        .then(() => sendResponse({ ok: true }))
+        .catch(error => sendResponse({ ok: false, error: String(error) }));
+      return true;
     }
 
     // 处理页面脚本注入请求（用于绕过 CSP）
