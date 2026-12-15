@@ -42,12 +42,13 @@ import { installTableActionHandler } from './table-actions';
 import { installApiErrorModelHandler } from './api-error-model';
 import { installApiErrorRetryHandler } from './api-error-retry';
 import { escapeHtml } from './html-escape';
+import { buildComponentFence, isClosedComponentFence, isViewFence } from './rich-components/component-fence';
+import { buildTableBlock } from './rich-components/component-blocks';
 import { unescapeXmlText } from '../xml-entities';
 import { buildStatCardBlock } from './stat-card';
 import {
   COMPONENT_FENCE_LANG,
   findRichComponentByFenceLang,
-  parseRichEnvelope,
   buildEnvelopeComponentBlock,
   buildDiffBlock,
   buildItemListBlock,
@@ -172,24 +173,26 @@ function splitInlineCode(segments: SourceSegment[], text: string): void {
 function splitByCodeSegments(source: string): SourceSegment[] {
   const segments: SourceSegment[] = [];
   const lines = source.split('\n');
-  let fence: { char: string; length: number } | null = null;
+  let fence: { char: string; length: number; quoteDepth: number } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const text = i === lines.length - 1 ? line : `${line}\n`;
 
-    const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+    const prefix = line.match(/^(?:[ \t]*>[ \t]?)+/)?.[0] ?? '';
+    const quoteDepth = prefix.split('>').length - 1;
+    const fenceMatch = line.slice(prefix.length).match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
     if (fenceMatch) {
       const marker = fenceMatch[1];
       const char = marker[0];
       const rest = fenceMatch[2];
       if (!fence) {
         pushSegment(segments, text, true);
-        fence = { char, length: marker.length };
+        fence = { char, length: marker.length, quoteDepth };
         continue;
       }
       // 闭合围栏：同字符、长度足够、其后无其它内容
-      if (char === fence.char && marker.length >= fence.length && !rest.trim()) {
+      if (char === fence.char && marker.length >= fence.length && quoteDepth === fence.quoteDepth && !rest.trim()) {
         pushSegment(segments, text, true);
         fence = null;
         continue;
@@ -372,10 +375,10 @@ export class MarkdownRenderer {
 
     // ── 代码块：整体由 fence 规则渲染，避免 markdown-it 默认的 <pre><code> 包裹
     //    与自定义容器嵌套产生的非法 HTML；同时不使用任何内联脚本 ──
-    this.md.renderer.rules.fence = (tokens, idx) => {
+    this.md.renderer.rules.fence = (tokens, idx, _options, env) => {
       const token = tokens[idx];
       const info = (token.info || '').trim();
-      const lang = info.split(/\s+/)[0] || '';
+      const lang = (info.split(/\s+/)[0] || '').toLowerCase();
       // 语言名之后的部分是可选参数（如 ```steps numbered icon=check）
       const infoTail = info.slice(lang.length).trim();
       const code = token.content;
@@ -387,18 +390,19 @@ export class MarkdownRenderer {
       //   2. legacy 直连名（echarts / stat-card 等，历史消息兼容）；
       //   3. 原生 DSL 名（mermaid / plantuml / puml / diff / steps / cards / flow）。
       // 任何解析 / 校验失败都继续下落为普通代码块：源码可见、信息不丢。
-      if (lang === COMPONENT_FENCE_LANG && this.richChartsEnabled) {
-        const parsed = parseRichEnvelope(code);
-        if (parsed.ok) {
-          if (parsed.envelope.type === 'chart') {
-            // 图表：骨架 + data-chart-input="envelope"，chart-renderer 在
-            // v-html 注入后解析信封 → 派生 option → 净化 → 沙箱渲染
-            return this.buildChartBlock(code, 'envelope', parsed.envelope.source);
-          }
-          const componentHtml = buildEnvelopeComponentBlock(parsed.envelope);
-          if (componentHtml !== null) return componentHtml;
+      if (lang === COMPONENT_FENCE_LANG || isViewFence(lang)) {
+        const closed = token.map && env?.source
+          ? isClosedComponentFence(env.sourceLines ??= String(env.source).split('\n'), token.map, token.markup) : false;
+        if (closed && this.richChartsEnabled) {
+          const html = buildComponentFence(code, {
+            inline: text => this.md.renderInline(text),
+            chart: (source, attribution) => this.buildChartBlock(source, 'envelope', attribution),
+            column: buildEnvelopeComponentBlock,
+            table: buildTableBlock,
+            native: (type, body) => this.renderComponentNative(type, body),
+          }, lang === COMPONENT_FENCE_LANG ? '' : lang);
+          if (html) return html;
         }
-        // 信封解析 / 构建失败 → 普通代码块（源码降级展示）
       } else {
         const spec = findRichComponentByFenceLang(lang);
         if (spec?.id === 'diagram' && this.mermaidEnabled) {
@@ -485,13 +489,17 @@ export class MarkdownRenderer {
       this.richChartsEnabled = enableRichCharts;
 
       const suffix = createTokenSuffix();
+      const literalTagStart = `ANLITERALTAG${suffix}`;
+      const restoreTagStarts = (source: string) => source.split(literalTagStart).join('<');
+      rendered = splitByCodeSegments(rendered).map(segment =>
+        segment.code ? segment.text.replace(/</g, literalTagStart) : segment.text).join('');
 
       // ── 1. 摘出 <api-error> 错误卡片块 ──
       // 必须早于 Markdown 解析：块内 JSON 缩进会被误判为代码块、breaks 规则会插入 <br>，
       // 破坏原始响应的逐字展示
       const apiErrorBlocks: string[] = [];
       rendered = rendered.replace(/<api-error\b[^>]*>[\s\S]*?<\/api-error>/g, block => {
-        apiErrorBlocks.push(block);
+        apiErrorBlocks.push(restoreTagStarts(block));
         // Error cards are block elements, including when a retry starts immediately
         // with a heading/list and the model does not emit a leading newline.
         return `\n\nANAPIERR${apiErrorBlocks.length - 1}END${suffix}\n\n`;
@@ -500,14 +508,15 @@ export class MarkdownRenderer {
       // ── 2. 摘出 <think> 推理段（含未闭合情形）──
       const thinkBlocks: string[] = [];
       rendered = rendered.replace(/<think>([\s\S]*?)<\/think>/g, (_match, content: string) => {
-        thinkBlocks.push(content);
+        thinkBlocks.push(restoreTagStarts(content));
         return `ANTHINK${thinkBlocks.length - 1}END${suffix}`;
       });
       const unclosedThink = rendered.match(/<think>([\s\S]*)$/);
       if (unclosedThink) {
-        thinkBlocks.push(unclosedThink[1]);
+        thinkBlocks.push(restoreTagStarts(unclosedThink[1]));
         rendered = rendered.replace(/<think>([\s\S]*)$/, `ANTHINK${thinkBlocks.length - 1}END${suffix}`);
       }
+      rendered = restoreTagStarts(rendered);
 
       // ── 3. 摘出 <agent-image> 截图引用（回答里引用已存档截图）──
       // 必须在 Markdown 解析前：markdown-it 关闭原始 HTML，标签留在正文会被转义成文本
@@ -524,7 +533,7 @@ export class MarkdownRenderer {
 
       // ── 5. Markdown 解析 ──
       if (enableMarkdown) {
-        rendered = this.md.render(rendered, { workspaceChatId: options.workspaceChatId });
+        rendered = this.md.render(rendered, { source: rendered, workspaceChatId: options.workspaceChatId });
       } else {
         rendered = renderPlainFileCards(rendered, options.workspaceChatId);
       }
@@ -647,6 +656,19 @@ export class MarkdownRenderer {
       `</span>` +
       `</div>`
     );
+  }
+
+  private renderComponentNative(type: string, body: string): string | null {
+    const spec = findRichComponentByFenceLang(type);
+    const renderInline = (text: string) => this.md.renderInline(text);
+    if (spec?.id === 'flow') return buildFlowBlock(body, { renderInline });
+    if (spec?.id === 'steps' || spec?.id === 'cards') {
+      return buildItemListBlock(body, { layout: spec.id === 'cards' ? 'card' : 'plain', renderInline });
+    }
+    if (spec?.id === 'diagram' && this.mermaidEnabled) {
+      return this.buildDiagramBlock(type === 'mermaid' ? 'mermaid' : 'plantuml', body);
+    }
+    return spec?.id === 'diff' ? buildDiffBlock(body) : null;
   }
 
   /**

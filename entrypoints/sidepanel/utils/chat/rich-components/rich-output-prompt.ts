@@ -69,11 +69,15 @@ interface ComponentTeaching {
 }
 
 const TEACHING: Record<RichComponentId, ComponentTeaching> = {
+  view: {
+    scenario: '把事实、资料、清单或几个视角放进同一个面板',
+    usage: '写 type:"view" 与 children；单个节点可直接作为 component 对象。具体节点见组合小节。',
+  },
   chart: {
     scenario: '成组数值的图形呈现：时间趋势、多系列对比、占比构成（纯数值，不需要逐行文字结论）',
     usage:
-      '列：第 1 列类目（首列是日期时间序时自动折线），其余列为数值列；' +
-      '界面按数据形态自动选图型，需要指定时加可选字段 "kind"（bar/line/area/pie/scatter/radar/funnel/gauge/heatmap）',
+      'kind 可选 bar/line/area/pie/radar/funnel/gauge（类目在前，数值在后，gauge 只取首行）；' +
+      'scatter 用数值 X、数值 Y、可选分组，heatmap 用 X 类目、Y 类目、数值。数值列写 JSON 数字，单位写 unit。',
     example:
       '{"type":"chart","title":"近7日活跃","columns":["日期","新增","活跃"],"rows":[["周一",12,30],["周二",18,41]]}',
   },
@@ -83,6 +87,7 @@ const TEACHING: Record<RichComponentId, ComponentTeaching> = {
       '列：指标名 / 当前值 / 可选说明 / 可选变化（"+12.3%" 或 "-8.2%" 形式写最后一列，界面按符号自动判涨跌）；' +
       '变化没有确切数据就整列省略或该行不写，禁止估算、禁止用 0 / "-" / "—" 占位；' +
       '最多 6 行：手上有 7 个及以上指标时，先删到最重要的 6 个，或整份改用 table——不要超限硬写，也不要拆成多条 stat',
+    example: '{"type":"stat","rows":[["复核完成",8,"本轮结果"]]}',
   },
   bars: {
     scenario: '3~12 个指标各占一行、每个都要配一句结论（评分、占比、完成度、能力画像）',
@@ -91,7 +96,7 @@ const TEACHING: Record<RichComponentId, ComponentTeaching> = {
       '数值默认 100 为满格，其他量程加可选字段 "max"（如 "max":5）；最多 12 行，超出改用 table',
   },
   table: {
-    scenario: '多列数据，需要排序、数值右对齐或状态标注',
+    scenario: '多列数据，需要排序、筛选、数值右对齐或状态标注',
     usage:
       '列：列名 + 每行同宽数据；状态词（完成 / 异常 / 超标…）自动着色；' +
       '只有一两列或全是短文本时用普通 Markdown 表格',
@@ -159,7 +164,7 @@ const isItemList = (spec: RichComponentSpec): boolean => ITEM_LIST_IDS.has(spec.
 
 /** 表「形式」列的写法：信封组件写 ```component · type，原生组件写围栏名 */
 function formLabelOf(spec: RichComponentSpec): string {
-  if (spec.form === 'envelope') {
+  if (spec.form !== 'native') {
     return `\`${COMPONENT_FENCE_LANG}\` · \`${spec.envelopeType}\``;
   }
   return `\`${spec.fenceLangs[0]}\` 围栏`;
@@ -174,7 +179,8 @@ function formRowsOf(selected: readonly RichComponentSpec[]): string[] {
       spec.id === 'cards' && !selected.some(other => other.id === 'steps') && teaching.usageAlone
         ? teaching.usageAlone
         : teaching.usage;
-    return `| ${formLabelOf(spec)} | ${teaching.scenario} | ${usage} |`;
+    const availableUsage = selected.some(other => other.id === 'table') ? usage : usage.replace(/\btable\b/g, '普通 Markdown 表格');
+    return `| ${formLabelOf(spec)} | ${teaching.scenario} | ${availableUsage} |`;
   });
 }
 
@@ -284,8 +290,9 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
   }
 
   const envelopeSpecs = selected.filter(spec => spec.form === 'envelope');
-  const nativeSpecs = selected.filter(spec => spec.form === 'native');
-  if (envelopeSpecs.length === 0 && nativeSpecs.length === 0) return '';
+  if (selected.length === 0) return '';
+  const hasView = selected.some(spec => spec.id === 'view');
+  const tableAlternative = selected.some(spec => spec.id === 'table') ? 'table' : '普通 Markdown 表格';
   const itemListSpecs = selected.filter(isItemList);
 
   const lines: string[] = [];
@@ -296,9 +303,8 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
   // —— 事实优先：为什么用组件、数据从哪来 ——
   lines.push('<fact-first>');
   lines.push(
-    '事实优先：能在本轮取到真实数据、且数据形态命中下表某一行，就用对应组件承载，' +
-      '不要把数据降级成纯文字或 Markdown 表格——组件能同时呈现规模、排序与趋势，' +
-      '比文字更快被读懂，也更不容易看错行。',
+    '事实优先：需要读者看结构、对照、查数据或操作时选下表对应形式。简短说明用 Markdown。' +
+      '关键结论、数据限制和用户指定的格式优先。',
   );
   lines.push(
     '先取数再取形：只有真实数据才值得可视化。工具只返回一天的数据就不要画「近 7 日趋势」，' +
@@ -312,28 +318,50 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
 
   // —— 形式表：宿主支持的全部形式 + 适用场景 + 怎么写 ——
   lines.push('<forms>');
-  if (envelopeSpecs.length > 0) {
+  if (envelopeSpecs.length || hasView) {
     lines.push(
-      `统一信封（首选）：在 \`\`\`${COMPONENT_FENCE_LANG} 围栏里写单个 JSON 对象，` +
-        'type 决定渲染成哪种组件：',
+      `列式数据和组合视图写在 \`\`\`${COMPONENT_FENCE_LANG} 围栏内。围栏内只写一个严格 JSON 对象，` +
+        '英文键、双引号、无注释、无尾逗号。type 只能选下表或组合小节列出的类型。围栏另起一行闭合。',
     );
-    lines.push(
-      '{"type":"类型","title":"可选标题","source":"可选来源说明","columns":["列名",…],"rows":[[…],…]}',
-    );
-    lines.push('rows 每行长度与 columns 一致。');
-    lines.push('');
   }
+  if (envelopeSpecs.length) lines.push(
+    '列式组件最少写 type 和 rows，rows 用二维数组。省略 columns 时按位置理解；列含义不清楚或有附加列时写 columns。' +
+    'title、source、unit 按需填写。缺失值写 null；有 columns 时每行按该列序。',
+  );
+  lines.push('原生形式直接用表中对应围栏和语法。出稿前核对类型已启用、必需字段齐全、内容与围栏匹配。拿不准时用 Markdown。', '');
   lines.push('| 形式 | 适用场景 | 怎么写 |');
   lines.push('| --- | --- | --- |');
   lines.push(...formRowsOf(selected));
   lines.push('');
-  const chartExample = selected.some(spec => spec.id === 'chart')
-    ? TEACHING.chart.example
-    : undefined;
-  if (chartExample) {
-    lines.push('chart 示例（照此形状写，字段名不要改）：');
-    lines.push(chartExample);
+  const exampleSpec = selected.find(spec => TEACHING[spec.id].example);
+  if (exampleSpec) {
+    const example = TEACHING[exampleSpec.id].example;
+    if (example) lines.push(`${exampleSpec.id} 示例（照此形状写，字段名不要改）：`, '```component', example, '```');
     lines.push('');
+  }
+  if (hasView) {
+    lines.push(
+      '<view>',
+      'view、stack、grid 用 children 组织有关内容。compare 和 tabs 用 children 放 panel；panel 用 title 和 text 或 children。' +
+        'details 用 text 或 children，title 可省略。text 节点用 text 写短段。',
+      'facts 用 items 对象放名称和值；checklist 用 items 放短字符串，需说明或初始完成状态时用 {"title":"事项","note":"说明","done":true}；' +
+        'resources 的 items 每项至少有 url，可加 title、note。链接只用经核实的 HTTP(S) 地址。',
+      'quiz 用 question、options、answer（从 0 开始的正确位置），可加 explanation。' +
+        'simulator 的最简 controls 写成对象，键是变量名，值为 [最小值,最大值]；outputs 对象以结果名为键，值为数字、变量名，或 ["运算符",左,右]。' +
+        '运算符限 +、-、*、/、pow、min、max。',
+      '完整 controls 条目用 id、min、max，加 label、step、value；完整 outputs 条目用 label、expr，加 unit、min、max。',
+      '正文保留关键事实和限制。节点可附 fallback 短文本。',
+    );
+    if (envelopeSpecs.length) lines.push('children 也可放上表已启用的列式组件。');
+    lines.push(
+      '```component',
+      '{"type":"view","children":[{"type":"facts","items":{"交付物":"周报","状态":"待复核"}},{"type":"checklist","items":["核对数据","检查来源"]}]}',
+      '```',
+      '```component',
+      '{"type":"simulator","controls":{"x":[0,10]},"outputs":{"平方":["pow","x",2]}}',
+      '```',
+      '</view>',
+    );
   }
   // 条目组示例（steps / cards 共用一套语法，示例只出一份，按已启用的首个组件命名）
   const itemListExample = itemListSpecs[0];
@@ -407,7 +435,7 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
       '变化 / 趋势类数值例外：没有确切数据就省略该项，不估算也不用占位符；',
   );
   lines.push(
-    '- 禁止在 JSON 中输出函数、注释、变量、表达式或 HTML 标签；' +
+    '- JSON 只放声明式数据。脚本、函数、HTML 和自定义事件不属于此协议；' +
       '图表外观（颜色 / 坐标轴 / 图例）由界面按数据自动处理，不要书写；',
   );
   lines.push('</data-integrity>');
@@ -451,13 +479,13 @@ export function buildRichOutputSystemPrompt(allowed?: readonly string[]): string
     lines.push('- flow 不超过 8 层、每层不超过 3 个节点，节点说明控制在一句话；讲不清的图改用文字；');
   }
   if (selected.some(spec => spec.id === 'bars')) {
-    lines.push('- bars 最多 12 行：超出整份改用 table；');
+    lines.push(`- bars 最多 12 行：超出整份改用 ${tableAlternative}；`);
   }
   if (selected.some(spec => spec.id === 'stat')) {
-    lines.push('- stat 最多 6 行：第 7 个指标起整份改用 table，不要拆成多条 stat；');
+    lines.push(`- stat 最多 6 行：第 7 个指标起整份改用 ${tableAlternative}，不要拆成多条 stat；`);
   }
   if (selected.some(spec => spec.id === 'insight')) {
-    lines.push('- insight 最多 12 行：超出整份改用 table；');
+    lines.push(`- insight 最多 12 行：超出整份改用 ${tableAlternative}；`);
   }
   lines.push(
     '- 用户明确要求纯文本、Markdown 表格或指定格式时，以用户要求为准；' +

@@ -630,7 +630,7 @@ console.log('[downloads-resources] 下载管理器与资源捕获工具契约通
   const stalled = {
     downloadState: 'in_progress', workspaceStatus: 'waiting',
     targetPathResolved: false, targetPathPendingMs: SAVE_LOCATION_STALL_MS,
-  };
+  } satisfies Parameters<typeof resolveDownloadStage>[0];
   assert.equal(resolveDownloadStage(stalled), 'awaiting_user_save_location', '路径未定且持续到阈值 → 等用户选位置');
   assert.equal(resolveDownloadStage({ ...stalled, targetPathPendingMs: SAVE_LOCATION_STALL_MS - 1 }), 'downloading',
     '未到阈值不算等用户（避免刚创建就误报）');

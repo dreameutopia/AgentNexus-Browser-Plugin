@@ -87,7 +87,7 @@ try {
   process.exit(1);
 }
 
-const run = spawnSync(process.execPath, [outfile], {
+const run = spawnSync(process.execPath, [outfile, ...process.argv.slice(2)], {
   stdio: 'inherit',
   cwd: root,
 });

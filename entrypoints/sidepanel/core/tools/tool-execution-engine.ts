@@ -363,17 +363,9 @@ export class ToolExecutionEngine {
       console.warn(
         `[ToolExecutionEngine] 会话 ${chatId} 存在未收尾的工具轮次 ${existing.id}，已强制销毁`,
       );
-      this.disposeRound(existing);
+      this.closeRound(chatId, existing.id);
     }
     return this.createRound(chatId).id;
-  }
-
-  /** 销毁并中止一个轮次（中止在途工具 + 清缓存 + 推进结算信号） */
-  private disposeRound(round: ToolRoundState): void {
-    // 先中止再销毁：销毁只清缓存，不中止的话在途工具会继续跑到自然结束
-    round.controller.abort();
-    for (const batch of [...round.batches]) this.abortBatch(batch);
-    this.closeRound(round.chatId, round.id);
   }
 
   /** 构造并登记一个新轮次（不做任何取代动作） */
@@ -491,6 +483,8 @@ export class ToolExecutionEngine {
   /** 标记轮次已销毁，并推进结算信号（幂等） */
   private markRoundClosed(round: ToolRoundState): void {
     round.phase = 'closed';
+    round.controller.abort();
+    for (const batch of [...round.batches]) this.abortBatch(batch);
     // 保留 in-flight 批次集合不清理：批次结算后仍需从集合中移除并对账——
     // 提前清空会让「批次已结算」与「集合已空」错位，中断报告等不到轮次结算。
     // 只有**没有在途批次**时才推进结算信号：轮次被销毁 ≠ 轮次已结算。

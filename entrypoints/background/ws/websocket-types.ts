@@ -217,7 +217,7 @@ export const RELAY_DOWNLINK_FRAME = 'RELAY_DOWNLINK_FRAME';
 export const RELAY_REQUEST_REREGISTER = 'RELAY_REQUEST_REREGISTER';
 
 /** 插件支持的宿主会话能力（随 PLUGIN_HELLO 上报，CLI 据此启用工作区通道） */
-export const HOST_CAPABILITIES = ['host-session', 'file-push', 'workspace-pull', 'chat-context', 'lease'] as const;
+export const HOST_CAPABILITIES = ['host-session', 'file-push', 'workspace-pull', 'chat-context', 'lease', 'visual-workspace-artifact-v1'] as const;
 
 /** 执行租约：最后一次工具调用/采集后 15 分钟无活动即过期 */
 export const LEASE_TTL_MS = 15 * 60 * 1000;

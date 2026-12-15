@@ -1716,9 +1716,7 @@ export class BrowserUploadTool extends BaseBrowserTool {
       state.phase = 'load';
       state.dispatched = true;
       const results = await run([mode, token, 0, '', elementId, specs], mode === 'drop' ? '派发拖放' : '装载文件');
-      const value = (results as Array<Record<string, unknown>>)[0]?.result as
-        | ({ error?: string; outcome?: string; files?: ExpectedFile[]; readback?: string; message?: string } | undefined)
-        | undefined;
+      const value = results[0]?.result;
       if (results.length !== 1 || !value)
         throw new UploadFailure(
           'INJECTION_NO_RESULT',

@@ -1,8 +1,8 @@
-# 官方插件目录仓库（AgentNexus-Browse-Plugin-Registry）搭建模板
+# 官方插件目录仓库（AgentNexus-Browser-Plugin-Registry）搭建模板
 
 本目录**不是**宿主仓库的一部分，而是**插件目录仓库**的搭建模板。目录仓库建议独立为
-`dreameutopia/AgentNexus-Browse-Plugin-Registry`，其职责是登记插件、构建并签名目录快照、
-发布到 GitHub Pages；宿主仓库（`AgentNexus-Browse-Plugin`）只保留本模板，不承载目录内容。
+`dreameutopia/AgentNexus-Browser-Plugin-Registry`，其职责是登记插件、构建并签名目录快照、
+发布到 GitHub Pages；宿主仓库（`AgentNexus-Browser-Plugin`）只保留本模板，不承载目录内容。
 
 本目录提供三个文件，各自复制到目录仓库的对应位置：
 

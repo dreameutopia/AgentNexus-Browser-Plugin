@@ -251,8 +251,8 @@ git push origin v0.1.0
 
 ## 📮 联系与链接
 
-- 🐛 [问题反馈](https://github.com/dreameutopia/AgentNexus-Browse-Plugin/issues)
-- 💬 [讨论区](https://github.com/dreameutopia/AgentNexus-Browse-Plugin/discussions)
+- 🐛 [问题反馈](https://github.com/dreameutopia/AgentNexus-Browser-Plugin/issues)
+- 💬 [讨论区](https://github.com/dreameutopia/AgentNexus-Browser-Plugin/discussions)
 
 ---
 

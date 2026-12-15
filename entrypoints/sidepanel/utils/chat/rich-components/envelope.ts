@@ -1,33 +1,4 @@
-/**
- * 统一信封（```component 围栏内容）解析与归一化
- *
- * 模型只被要求写「一张表」：{"type":...,"title":...,"columns":[...],"rows":[[...]]}。
- * 本模块负责把各种合理偏差归一到同一份 NormalizedEnvelope——净化、校验、
- * 兜底全在此层完成，下游（derive-chart / component-blocks）拿到的数据
- * 恒定干净，不再各自防御。可选的标量字段：source / kind / unit / max（bars 满格）。
- *
- * ==================== 容错策略（宽容输入 / 严格输出） ====================
- *
- * 解析（两级）：
- *   1. 严格 JSON.parse（合格模型的主路径，字节零改动）；
- *   2. 失败后做两类最小修复再解析一次：
- *      a. 尾逗号剔除（",[}]" 形态，正则替换安全——字符串内的 ",]" 组合
- *         在合法 JSON 中不可能出现于该位置而不先被引号保护）；
- *      b. 单引号字符串转双引号——仅当整串不含任何双引号时启用：
- *         全单引号风格（Python 习惯）整体转换是安全的；混合风格下
- *         （如 "it's"）跨词配对会篡改数据，宁可解析失败降级源码视图。
- *
- * 归一（不失败，尽量保住模型想表达的数据）：
- *   - 顶层 {data:{columns,rows}} / {headers} 包装自动解包提级；
- *   - rows 为对象数组时按列名映射回数组；rows 为 {名:值} 映射时转二元组；
- *   - 行长与 columns 不齐：短补 null、长截断；
- *   - 单元格对象/数组 JSON.stringify 兜底；超长字符串截断；
- *   - source（组件级来源说明）保留并按上限截断；
- *   - rows 超上限截断保留前缀（数据主体不丢）。
- *
- * 硬失败（返回 ok:false，渲染侧降级源码视图）：
- *   空 / 超长 / 解析失败 / 非对象 / type 未知 / columns 超上限或缺位。
- */
+/** Bounded JSON parsing and normalization for column-based rich components. */
 
 import { ENVELOPE_COMPONENT_TYPES } from './registry';
 
@@ -40,7 +11,7 @@ const MAX_COLUMNS = 12;
 /** 行数上限（超出截断保留前缀——时间序列多给一些行属正常） */
 const MAX_ROWS = 200;
 /** 单元格字符串上限（超出截断；表格/图表展示均不需要更长） */
-const MAX_CELL_CHARS = 500;
+const MAX_CELL_CHARS = 1_200;
 /** 标题上限（超出截断） */
 const MAX_TITLE_CHARS = 80;
 /** kind / unit 上限（超出截断；kind 非法值由派生层回落） */
@@ -51,12 +22,15 @@ const MAX_AUX_CHARS = 20;
  * （机构·报告·年份 或 页面 URL）足够，长引用交回正文，不进组件。
  */
 const MAX_SOURCE_CHARS = 200;
+const CHART_KIND_ALIASES = new Set(['bar', 'line', 'area', 'pie', 'scatter', 'radar', 'funnel', 'gauge', 'heatmap']);
+const METRIC_LABEL = /^(?:label|name|metric|item|指标|名称|项目|维度)$/i;
+const METRIC_VALUE = /^(?:value|score|current|count|progress|值|数值|当前值|得分|评分|完成度)$/i;
 
 // ==================== 类型 ====================
 
 export type RichCell = string | number | boolean | null;
 
-export type RichEnvelopeType = 'chart' | 'stat' | 'table' | 'timeline' | 'tree' | 'insight' | 'bars';
+export type RichEnvelopeType = 'chart' | 'stat' | 'bars' | 'table' | 'timeline' | 'tree' | 'insight';
 
 /** 归一化后的信封：下游可信任的结构（字段齐全、行列对齐、单元格类型收敛） */
 export interface NormalizedEnvelope {
@@ -70,12 +44,9 @@ export interface NormalizedEnvelope {
   source: string;
   /** chart 可选图型偏好（未经合法性校验，由 derive-chart 决定采纳与否） */
   kind: string;
-  /** 数值轴单位（chart 轴名 / 展示后缀；空串 = 未提供） */
+  /** 数值轴单位（chart 轴名 / bars 数值后缀；空串 = 未提供） */
   unit: string;
-  /**
-   * 数值满格（bars 用）：可选字段 max 的归一结果；0 = 未声明（bars 按 100 满格，
-   * 或在全部取值都是 0~1 小数时按 1 满格）。非正数 / 不可解析一律视为未声明。
-   */
+  /** bars 满格值（未提供或非正数 = 0，由构建器按数据形态推断） */
   max: number;
   columns: string[];
   rows: RichCell[][];
@@ -87,7 +58,7 @@ export type EnvelopeParseResult =
 
 // ==================== 工具 ====================
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -95,14 +66,13 @@ function clampText(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
 }
 
-/** 宽容数值解析：容忍千分位逗号、"12.3%"、"≈12" 等展示型前后缀（派生层使用） */
+/** Read standalone numeric values, never a numeric prefix in prose or dates. */
 export function coerceNumber(value: RichCell): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'boolean') return value ? 1 : 0;
   if (typeof value !== 'string') return null;
-  const match = value.trim().replace(/,/g, '').match(/^[+-]?(\d+(\.\d+)?|\.\d+)/);
-  if (!match) return null;
-  const parsed = Number(match[0]);
+  const text = value.trim();
+  if (!/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[%％]?$/i.test(text)) return null;
+  const parsed = Number(text.replace(/[,％%]/g, ''));
   return Number.isFinite(parsed) ? parsed : null;
 }
 
@@ -160,8 +130,9 @@ function repairJsonText(text: string): string {
       out += '"';
       while (j < n) {
         const c = text[j];
-        if (c === '\\' && j + 1 < n && text[j + 1] === "'") {
-          out += "'";
+        if (c === '\\' && j + 1 < n) {
+          const escaped = text[j + 1];
+          out += escaped === "'" ? "'" : c + escaped;
           j += 2;
           continue;
         }
@@ -191,7 +162,19 @@ function repairJsonText(text: string): string {
       continue;
     }
 
+    if (pendingComma && /\s/.test(ch)) {
+      i++;
+      continue;
+    }
     flushComma();
+    if (/[TFNu]/.test(ch) && (i === 0 || /[\s:,\[]/.test(text[i - 1]))) {
+      const literal = /^(True|False|None|undefined)(?=[\s,}\]]|$)/.exec(text.slice(i));
+      if (literal) {
+        out += literal[0] === 'True' ? 'true' : literal[0] === 'False' ? 'false' : 'null';
+        i += literal[0].length;
+        continue;
+      }
+    }
     out += ch;
     i++;
   }
@@ -203,7 +186,9 @@ function repairJsonText(text: string): string {
  * 两级解析：严格 → 字符串感知修复 → 严格。
  * 修复不触碰字符串内容（见 repairJsonText），修复后仍失败则放弃。
  */
-function tolerantJsonParse(text: string): unknown | undefined {
+export function parseComponentJson(raw: string): unknown {
+  const text = raw.trim();
+  if (!text || text.length > MAX_FENCE_CHARS) return undefined;
   try {
     return JSON.parse(text);
   } catch {
@@ -223,9 +208,9 @@ function normalizeCell(value: unknown): RichCell {
   if (value === null || value === undefined) return null;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return clampText(value, MAX_CELL_CHARS);
   try {
-    return clampText(JSON.stringify(value) ?? '', MAX_CELL_CHARS);
+    const text = typeof value === 'string' ? value : JSON.stringify(value) ?? '';
+    return text.length > MAX_CELL_CHARS ? text.slice(0, MAX_CELL_CHARS - 1) + '…' : text;
   } catch {
     return null;
   }
@@ -233,17 +218,31 @@ function normalizeCell(value: unknown): RichCell {
 
 /** 列名收敛：String + 截断（列名进 HTML 表头与图例，必须收敛长度） */
 function normalizeColumn(value: unknown): string {
+  if (isPlainObject(value)) value = value.label ?? value.title ?? value.name ?? value.key;
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return clampText(value, MAX_CELL_CHARS);
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '';
 }
 
+/** Localized field names are a common model deviation, not arbitrary schema
+ * inference. Canonical values win, and aliases still pass the same validation. */
+function canonicalFields(root: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...root,
+    type: root.type ?? root['类型'],
+    title: root.title ?? root['标题'],
+    source: root.source ?? root['来源'],
+    columns: root.columns ?? root.headers ?? root.cols ?? root['列'] ?? root['列名'] ?? root['表头'],
+    rows: root.rows ?? root['行'] ?? root['数据行'],
+  };
+}
+
 /**
  * 解析并归一化 ```component 围栏源码。
  * 失败原因面向源码降级展示（用户与模型都可读），不外泄异常对象。
  */
-export function parseRichEnvelope(raw: string): EnvelopeParseResult {
+export function parseRichEnvelope(raw: string, recover = false): EnvelopeParseResult {
   const text = (raw ?? '').trim();
   if (!text) {
     return { ok: false, error: '组件数据为空' };
@@ -252,7 +251,10 @@ export function parseRichEnvelope(raw: string): EnvelopeParseResult {
     return { ok: false, error: `组件数据超过 ${MAX_FENCE_CHARS} 字符上限` };
   }
 
-  const parsed = tolerantJsonParse(text);
+  return normalizeRichEnvelope(parseComponentJson(text), recover);
+}
+
+export function normalizeRichEnvelope(parsed: unknown, recover = false): EnvelopeParseResult {
   if (parsed === undefined) {
     return { ok: false, error: 'JSON 解析失败（存在无法自动修复的语法错误）' };
   }
@@ -262,36 +264,37 @@ export function parseRichEnvelope(raw: string): EnvelopeParseResult {
 
   // 包装解包：{data:{...}} / {chart:{...}} 提级（模型偶发的双层包装习惯）。
   // 合并而非替换：外层的 type / title 等元字段在内层缺失时保留
-  let root = parsed as Record<string, unknown>;
-  if (!root.columns && !root.rows) {
+  let root = canonicalFields(parsed);
+  if (root.rows == null) {
     for (const wrapper of ['data', 'chart', 'component']) {
-      const inner = root[wrapper];
-      if (isPlainObject(inner) && (inner.columns !== undefined || inner.rows !== undefined)) {
-        root = { ...root, ...inner };
+      const wrapped = root[wrapper];
+      const inner = isPlainObject(wrapped) ? canonicalFields(wrapped) : null;
+      if (inner && (inner.columns !== undefined || inner.rows !== undefined)) {
+        root = canonicalFields({ ...root, ...Object.fromEntries(Object.entries(inner).filter(([, value]) => value !== undefined)) });
         break;
       }
     }
   }
 
-  // type：合法枚举白名单（未知值整体拒绝——类型决定渲染器，猜错不如降级源码）
-  const rawType = root.type;
-  const type = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
-  if (!ENVELOPE_COMPONENT_TYPES.has(type)) {
+  const rawType = typeof root.type === 'string' ? root.type.trim().toLowerCase() : '';
+  const aliases: Readonly<Record<string, string>> = {
+    stats: 'stat', ranking: 'bars', progress: 'bars', 'bar-chart': 'chart', 'line-chart': 'chart',
+    'data-table': 'table', '数据表': 'table', '时间轴': 'timeline', '指标': 'stat', '图表': 'chart',
+  };
+  const impliedKind = rawType.replace(/-chart$/, '');
+  const impliedChart = CHART_KIND_ALIASES.has(impliedKind);
+  const type = impliedChart ? 'chart' : Object.prototype.hasOwnProperty.call(aliases, rawType) ? aliases[rawType] : rawType;
+  const useTable = !ENVELOPE_COMPONENT_TYPES.has(type) && recover;
+  if (!ENVELOPE_COMPONENT_TYPES.has(type) && !useTable) {
     return { ok: false, error: `未知组件类型 "${clampText(type || '(缺失)', 40)}"` };
   }
 
-  // columns：接受 columns / headers / cols 别名
-  const rawColumns = root.columns ?? root.headers ?? root.cols;
-  if (!Array.isArray(rawColumns) || rawColumns.length === 0) {
-    return { ok: false, error: 'columns（列名数组）缺失或为空' };
-  }
-  if (rawColumns.length > MAX_COLUMNS) {
-    return { ok: false, error: `列数 ${rawColumns.length} 超过上限 ${MAX_COLUMNS}` };
-  }
-  const columns = rawColumns.map(normalizeColumn);
-
   // rows：数组 / 对象数组 / 名值映射 三种形态收敛
-  const rawRows = root.rows;
+  const labels = root.labels ?? root.categories;
+  const values = root.values ?? root.data;
+  const pairs = type === 'chart' && Array.isArray(labels) && Array.isArray(values)
+    ? labels.map((label, index) => [label, values[index]]) : undefined;
+  const rawRows = root.rows ?? pairs ?? root.data ?? root.values ?? (useTable ? undefined : root.items);
   let rowSources: unknown[] = [];
   if (Array.isArray(rawRows)) {
     rowSources = rawRows;
@@ -306,24 +309,38 @@ export function parseRichEnvelope(raw: string): EnvelopeParseResult {
   }
   rowSources = rowSources.slice(0, MAX_ROWS);
 
-  // 对象数组 rows：无 columns 时以首次出现的键序生成列名（弱模型兜底）
-  const objectRows = rowSources.filter(isPlainObject);
-  if (objectRows.length > 0 && objectRows.length === rowSources.length && columns.every(c => !c)) {
-    const keyOrder: string[] = [];
-    for (const row of objectRows) {
-      for (const key of Object.keys(row)) {
-        if (!keyOrder.includes(key)) keyOrder.push(key);
-      }
-    }
-    for (let i = 0; i < Math.min(keyOrder.length, MAX_COLUMNS); i++) columns[i] = keyOrder[i];
+  if (!recover && root.columns !== undefined && (!Array.isArray(root.columns) || !root.columns.length)) {
+    return { ok: false, error: 'columns 必须是非空列名数组' };
   }
+  const rawColumns = Array.isArray(root.columns) ? root.columns : [];
+  const headers = rawColumns.map(normalizeColumn);
+  const declaredKeys = rawColumns.map((col, index) => isPlainObject(col) && typeof col.key === 'string' ? col.key : headers[index]);
+  const objectRows = rowSources.filter(isPlainObject);
+  let inferredKeys = objectRows.length ? [...new Set(objectRows.flatMap(Object.keys))] : [];
+  if (type === 'stat' || type === 'bars') {
+    const label = inferredKeys.find(key => METRIC_LABEL.test(key));
+    const metric = inferredKeys.find(key => METRIC_VALUE.test(key));
+    if (label && metric) inferredKeys = [label, metric, ...inferredKeys.filter(key => key !== label && key !== metric)];
+  }
+  const rowWidth = Math.max(...rowSources.map(row => Array.isArray(row) ? row.length : 1));
+  const useKeys = inferredKeys.length > 0 && (headers.every(header => !header)
+    || (objectRows.length === rowSources.length && !declaredKeys.some(key => inferredKeys.includes(key))));
+  const width = useKeys ? inferredKeys.length : rawColumns.length || rowWidth;
+  if (width === 0 || width > MAX_COLUMNS) {
+    return { ok: false, error: `列数必须在 1 到 ${MAX_COLUMNS} 之间` };
+  }
+  if (!recover && type === 'chart' && root.columns === undefined && width < 2) {
+    return { ok: false, error: '无法从数据行推断出图表的类目和数值列' };
+  }
+  const keys = useKeys ? inferredKeys : declaredKeys;
+  const columns = Array.from({ length: width }, (_, index) => useKeys ? normalizeColumn(keys[index]) : headers[index] ?? '');
 
   const rows: RichCell[][] = rowSources.map(rowSource => {
     let cells: unknown[];
     if (Array.isArray(rowSource)) {
       cells = rowSource;
     } else if (isPlainObject(rowSource)) {
-      cells = columns.map(col => (col in rowSource ? rowSource[col] : null));
+      cells = keys.map(key => (Object.prototype.hasOwnProperty.call(rowSource, key) ? rowSource[key] : null));
     } else {
       cells = [rowSource];
     }
@@ -337,17 +354,23 @@ export function parseRichEnvelope(raw: string): EnvelopeParseResult {
 
   const title = typeof root.title === 'string' ? clampText(root.title.trim(), MAX_TITLE_CHARS) : '';
   const source = typeof root.source === 'string' ? clampText(root.source.trim(), MAX_SOURCE_CHARS) : '';
-  const kind = typeof root.kind === 'string' ? clampText(root.kind.trim().toLowerCase(), MAX_AUX_CHARS) : '';
+  const kind = typeof root.kind === 'string' ? clampText(root.kind.trim().toLowerCase(), MAX_AUX_CHARS)
+    : impliedChart ? impliedKind : '';
   const unit = typeof root.unit === 'string' ? clampText(root.unit.trim(), MAX_AUX_CHARS) : '';
-  // max：只认正数（数字或数值串）；其余一律按未声明（0）处理
-  const maxRaw = root.max;
-  const maxParsed = typeof maxRaw === 'number' || typeof maxRaw === 'string' ? coerceNumber(maxRaw) : null;
-  const max = maxParsed !== null && maxParsed > 0 ? maxParsed : 0;
+  // bars 满格值：只接受正数（数字或可解析字符串），其余视为未提供
+  const rawMax = root.max ?? root['满格'];
+  let max = 0;
+  if (typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0) {
+    max = rawMax;
+  } else if (typeof rawMax === 'string') {
+    const parsedMax = Number(rawMax.trim().replace(/,/g, ''));
+    if (Number.isFinite(parsedMax) && parsedMax > 0) max = parsedMax;
+  }
 
   return {
     ok: true,
     envelope: {
-      type: type as RichEnvelopeType,
+      type: useTable ? 'table' : type as RichEnvelopeType,
       title,
       source,
       kind,

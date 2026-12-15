@@ -61,8 +61,8 @@ Release 只挂两个浏览器包，文件名带版本号：
 
 | 构件                                      | 目标        | 说明                                             |
 | ----------------------------------------- | ----------- | ------------------------------------------------ |
-| `agentnexus-browse-chrome-<version>.zip`  | Chrome MV3  | 拖入 `chrome://extensions`（开发者模式）解压加载 |
-| `agentnexus-browse-firefox-<version>.zip` | Firefox MV2 | `about:debugging` → 载入临时附加组件             |
+| `agentnexus-browser-chrome-<version>.zip`  | Chrome MV3  | 拖入 `chrome://extensions`（开发者模式）解压加载 |
+| `agentnexus-browser-firefox-<version>.zip` | Firefox MV2 | `about:debugging` → 载入临时附加组件             |
 
 `wxt zip` 额外产出的 `-sources.zip` 不上传到 Release。
 
@@ -90,6 +90,6 @@ Settings → Secrets and variables → Actions：
 npm ci
 npm run compile        # 类型检查
 npm run test:all       # 全量测试（真实浏览器的 test:text-browser / test:semantic-controls 不在内）
-npx wxt zip -b chrome  # 产出 .output/agentnexus-browse-helper-<version>-chrome.zip
-npx wxt zip -b firefox # 产出 .output/agentnexus-browse-helper-<version>-firefox.zip
+npx wxt zip -b chrome  # 产出 .output/agentnexus-browser-helper-<version>-chrome.zip
+npx wxt zip -b firefox # 产出 .output/agentnexus-browser-helper-<version>-firefox.zip
 ```

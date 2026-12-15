@@ -26,8 +26,8 @@ mkdirSync(path.dirname(output),{recursive:true});
 await build({stdin:{contents:script.content,loader:'ts',resolveDir:path.dirname(file)},outfile:output,
   bundle:true,platform:'node',format:'esm',external:['vue'],loader:{'.css':'empty'},plugins:[{
     name:'unrelated-view-stubs',setup(api){
-      api.onResolve({filter:/\.vue$|@\/utils\/i18n$|utils\/chat\/(diagram|chart|agent-image)-renderer$/},args=>({path:args.path,namespace:'ui-stub'}));
-      api.onLoad({filter:/.*/,namespace:'ui-stub'},args=>({contents:args.path.endsWith('.vue')?'export default {};':args.path==='@/utils/i18n'?'export const t=key=>key;':'export const installDiagramRenderer=()=>{};export const processDiagrams=()=>{};export const installChartRenderer=()=>{};export const processCharts=()=>{};export const installAgentImageRenderer=()=>{};export const processAgentImages=()=>{};export const AGENT_IMAGE_OPEN_EVENT="agentnexus:agent-image-open";'}));
+      api.onResolve({filter:/\.vue$|@\/utils\/i18n(?:\/core)?$|utils\/chat\/(diagram|chart|agent-image)-renderer$/},args=>({path:args.path,namespace:'ui-stub'}));
+      api.onLoad({filter:/.*/,namespace:'ui-stub'},args=>({contents:args.path.endsWith('.vue')?'export default {};':args.path.startsWith('@/utils/i18n')?'export const t=key=>key;':'export const installDiagramRenderer=()=>{};export const processDiagrams=()=>{};export const installChartRenderer=()=>{};export const processCharts=()=>{};export const installAgentImageRenderer=()=>{};export const processAgentImages=()=>{};export const AGENT_IMAGE_OPEN_EVENT="agentnexus:agent-image-open";'}));
     },
   }]});
 const dom=new JSDOM('<div id="app"></div>',{url:'https://example.test/'});

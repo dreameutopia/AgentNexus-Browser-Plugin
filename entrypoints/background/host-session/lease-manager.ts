@@ -177,14 +177,16 @@ export class LeaseManager {
 
       const now = Date.now();
       const executionId = isExecutionId(payload.executionId) ? payload.executionId : generateExecutionId();
+      const title = payload.title?.trim() || `CLI 执行 ${executionId}`;
       const session = await this.sessionManager.ensureSession({
         sessionId: executionId,
-        title: payload.title?.trim() || `CLI 执行 ${executionId}`,
+        title,
       });
       this.lease = {
         executionId,
         sessionId: session.sessionId,
         chatId: session.chatId,
+        title,
         workspaceRoot,
         acquiredAt: now,
         lastActivityAt: now,

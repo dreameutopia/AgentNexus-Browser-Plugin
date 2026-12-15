@@ -301,7 +301,7 @@ interface StagingDownloadsApi {
   search(query: { id?: number; filenameRegex?: string; limit?: number }): Promise<StagingDownloadItem[]>;
   cancel(id: number): Promise<void>;
   removeFile(id: number): Promise<void>;
-  erase(query: { id: number }): Promise<void>;
+  erase(query: { id: number }): Promise<unknown>;
 }
 
 type BrowserGlobal = { chrome?: { runtime?: { id?: string }; downloads?: Partial<StagingDownloadsApi> } };

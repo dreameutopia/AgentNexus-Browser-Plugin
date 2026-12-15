@@ -46,6 +46,7 @@ export type RichComponentId =
   | 'steps'
   | 'cards'
   | 'bars'
+  | 'view'
   | 'flow';
 
 /**
@@ -53,7 +54,7 @@ export type RichComponentId =
  *   - envelope：统一信封（```component + type 字段），列式数据；
  *   - native：原生 DSL 围栏（模型直接写该语法，不包 JSON）。
  */
-export type RichComponentForm = 'envelope' | 'native';
+export type RichComponentForm = 'envelope' | 'view' | 'native';
 
 export interface RichComponentSpec {
   id: RichComponentId;
@@ -82,6 +83,7 @@ export interface RichComponentSpec {
  * （条目组与流程图排在最后：追加在末尾对既有 system 前缀缓存的扰动最小）。
  */
 export const RICH_COMPONENTS: readonly RichComponentSpec[] = [
+  { id: 'view', form: 'view', fenceLangs: [], envelopeType: 'view', defaultEnabled: true },
   {
     id: 'chart',
     form: 'envelope',
@@ -196,5 +198,5 @@ export function findRichComponentByFenceLang(lang: string): RichComponentSpec | 
 
 /** 信封内 type 字段合法值集合 */
 export const ENVELOPE_COMPONENT_TYPES: ReadonlySet<string> = new Set(
-  RICH_COMPONENTS.filter(spec => spec.envelopeType !== undefined).map(spec => spec.envelopeType as string),
+  RICH_COMPONENTS.flatMap(spec => spec.form === 'envelope' && spec.envelopeType ? [spec.envelopeType] : []),
 );

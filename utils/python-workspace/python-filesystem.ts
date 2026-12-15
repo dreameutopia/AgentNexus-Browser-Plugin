@@ -8,9 +8,10 @@ import { WORKSPACE_SANDBOX_PRESET_DIRECTORIES } from './workspace-directories';
 import { saveWorkspace, withWorkspaceLock, type WorkspaceCommitGuard } from './store';
 
 type FS = PyodideInterface['FS'];
-type MountedFS = FS & {
+type Mount = ReturnType<FS['lookupPath']>['node']['mount'];
+type MountedFS = {
   filesystems: { MEMFS: Parameters<FS['mount']>[0] };
-  streams: Array<(globalThis.FS.FSStream & { node: globalThis.FS.FSNode }) | null>;
+  streams: Array<{ fd: number; node: { mount: Mount } } | null>;
 };
 
 export class WorkspaceRuntimeError extends Error {}

@@ -17,12 +17,12 @@
 ### P0 — 会导致功能静默失败或串窗口
 
 1. **START 的跨窗口过滤失效**
-   - [App.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/views/App.vue) 的 `handleLearnBridgeMessage` 只读取顶层 `raw.windowId`；
-   - [learn-launch-bridge.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/utils/sessions/learn-launch-bridge.ts) 的 `startLearnSession` 把 `windowId` 放在 `payload` 内；
+   - [App.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/views/App.vue) 的 `handleLearnBridgeMessage` 只读取顶层 `raw.windowId`；
+   - [learn-launch-bridge.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/utils/sessions/learn-launch-bridge.ts) 的 `startLearnSession` 把 `windowId` 放在 `payload` 内；
    - 结果：START 时所有窗口的侧边栏都可能应答，先应答者抢到通道。
 
 2. **显式预选技能被运行时静默丢弃**
-   - [runtime-builder.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/core/runtime/runtime-builder.ts) 对 `input.skillNames` 仍执行 `allowsSkillDependency`；视觉助手只允许 `isVisionAssistantTool`，插件天花板也会过滤；
+   - [runtime-builder.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/core/runtime/runtime-builder.ts) 对 `input.skillNames` 仍执行 `allowsSkillDependency`；视觉助手只允许 `isVisionAssistantTool`，插件天花板也会过滤；
    - 技能被跳过 → `selectedSkills` 为空 → 激活轮为空，但用户消息仍要求「使用 website-task-learn」，模型无技能可用；
    - 这与「用户预选技能显式授权」的既有设计注释相矛盾（注释称预选技能不受可用性限制，代码却在限制）。
 
@@ -70,7 +70,7 @@
 
 ### 1. 运行时：显式预选技能不再静默丢弃（核心）
 
-文件：[runtime-builder.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/core/runtime/runtime-builder.ts)
+文件：[runtime-builder.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/core/runtime/runtime-builder.ts)
 
 - 保留 `availableSkills`（技能发现）路径的严格 `allowedTools ⊆ 会话工具面` 不变量，不做改动。
 - 重写 `input.skillNames`（显式预选）分支：
@@ -86,7 +86,7 @@
 
 ### 2. 技能：改为能力自适应（核心）
 
-文件：[SKILL.md](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/skills/website-task-learn/SKILL.md)
+文件：[SKILL.md](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/skills/website-task-learn/SKILL.md)
 
 - 新增「阶段 0.1 能力自检」：
   - 列出本轮真实可用工具；
@@ -101,7 +101,7 @@
 
 ### 3. 桥接：窗口隔离、错误码单一来源、可学习页面校验
 
-文件：[learn-launch-bridge.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/utils/sessions/learn-launch-bridge.ts)
+文件：[learn-launch-bridge.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/utils/sessions/learn-launch-bridge.ts)
 
 - 新增 `isLearnableUrl()`：仅接受 `http:` / `https:` / `file:`，排除扩展页、`chrome:`、`about:`、devtools 等。
 - `rememberLearnOrigin`：候选标签页改用 `isLearnableUrl`；找不到返回 `null`。
@@ -111,7 +111,7 @@
 
 ### 4. 侧边栏：消息路由与启动参数显式化
 
-文件：[App.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/views/App.vue)
+文件：[App.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/views/App.vue)
 
 - 新增 `readLearnMessageWindowId(raw)`：先读顶层 `windowId`，再读 `raw.payload.windowId`；仅当本侧边栏窗口已知且不匹配时忽略消息。
 - 删除模块级 `pendingSessionTags`、`goHome` 中的清理、`executeSend` 的 `finally` 清理。
@@ -127,7 +127,7 @@
 
 ### 5. 标签编辑器与历史列表
 
-文件：[ChatHistoryDrawer.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/components/chat/ChatHistoryDrawer.vue)、[chat-history-drawer.css](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/components/chat/chat-history-drawer.css)
+文件：[ChatHistoryDrawer.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/components/chat/ChatHistoryDrawer.vue)、[chat-history-drawer.css](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/components/chat/chat-history-drawer.css)
 
 - 新增 `isComposing(event)` 守卫：Enter 在输入法组合中不添加标签；Esc 在组合中不关闭编辑器。
 - `startRename` 复用 `cancelTagEdit()`，并在 `tagSaving` 时拒绝切换。
@@ -139,7 +139,7 @@
 
 ### 6. 学习页
 
-文件：[App.vue（learn）](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/learn/App.vue)
+文件：[App.vue（learn）](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/learn/App.vue)
 
 - 保持「任意已启用智能体」可选，不做兼容性过滤或拒绝。
 - 启动前只做输入校验与 origin 复核；错误码映射沿用桥接层。

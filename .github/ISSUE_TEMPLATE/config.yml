@@ -1,10 +1,10 @@
 blank_issues_enabled: false
 contact_links:
   - name: 📖 Documentation
-    url: https://github.com/dreameutopia/AgentNexus-Browse-Plugin/tree/main/docs
+    url: https://github.com/dreameutopia/AgentNexus-Browser-Plugin/tree/main/docs
     about: Please check the documentation before opening an issue.
   - name: 💬 Discussions
-    url: https://github.com/dreameutopia/AgentNexus-Browse-Plugin/discussions
+    url: https://github.com/dreameutopia/AgentNexus-Browser-Plugin/discussions
     about: Ask questions, share ideas, and discuss with the community.
   - name: 🏢 Commercial License Inquiry
     url: mailto:13077995107@163.com

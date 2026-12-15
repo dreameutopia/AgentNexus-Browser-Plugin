@@ -65,15 +65,25 @@ export class WebSocketClient {
       return true;
     }
 
+    this.stopReconnect(false);
     this.updateStatus(ConnectionStatus.CONNECTING);
     const connectUrl = buildConnectUrl(this.config.url, Boolean(this.config.relay));
     console.log(`[WebSocketClient] 连接到: ${connectUrl}`);
 
     return new Promise((resolve) => {
       try {
-        this.ws = new WebSocket(connectUrl);
+        const socket = new WebSocket(connectUrl);
+        this.ws = socket;
+        const deadline = setTimeout(() => {
+          if (this.ws !== socket || socket.readyState !== WebSocket.CONNECTING) return;
+          console.log('[WebSocketClient] 连接超时（后端可能未启动）');
+          socket.close();
+          resolve(false);
+        }, 10000);
 
-        this.ws.onopen = () => {
+        socket.onopen = () => {
+          clearTimeout(deadline);
+          if (this.ws !== socket) { resolve(false); return; }
           console.log('[WebSocketClient] 连接成功');
           this.updateStatus(ConnectionStatus.CONNECTED);
           this.reconnectAttempts = 0;
@@ -84,7 +94,8 @@ export class WebSocketClient {
           resolve(true);
         };
 
-        this.ws.onmessage = (event) => {
+        socket.onmessage = (event) => {
+          if (this.ws !== socket) return;
           try {
             this.handleMessage(event);
           } catch (error) {
@@ -92,13 +103,18 @@ export class WebSocketClient {
           }
         };
 
-        this.ws.onerror = (error) => {
+        socket.onerror = (error) => {
+          if (this.ws !== socket) return;
           console.log('[WebSocketClient] 连接错误（正常情况，后端可能未启动）:', error);
           this.emit(WebSocketEventType.ERROR, { error });
           resolve(false);
         };
 
-        this.ws.onclose = (event) => {
+        socket.onclose = (event) => {
+          clearTimeout(deadline);
+          resolve(false);
+          if (this.ws !== socket) return;
+          this.ws = null;
           console.log('[WebSocketClient] 连接关闭', { code: event.code, reason: event.reason, wasClean: event.wasClean });
           try {
             this.handleDisconnect();
@@ -107,18 +123,6 @@ export class WebSocketClient {
           }
         };
 
-        // 连接超时处理
-        setTimeout(() => {
-          if (this.status === ConnectionStatus.CONNECTING) {
-            console.log('[WebSocketClient] 连接超时（后端可能未启动）');
-            try {
-              this.ws?.close();
-            } catch (e) {
-              console.log('[WebSocketClient] 关闭超时连接时出错:', e);
-            }
-            resolve(false);
-          }
-        }, 10000);
       } catch (error) {
         console.log('[WebSocketClient] 连接失败（后端可能未启动）:', error);
         this.updateStatus(ConnectionStatus.ERROR);
@@ -134,15 +138,12 @@ export class WebSocketClient {
     console.log('[WebSocketClient] 主动断开连接');
     this.stopReconnect();
     this.stopHeartbeat();
-    
+    const socket = this.ws;
+    this.ws = null;
     try {
-      if (this.ws) {
-        this.ws.close();
-        this.ws = null;
-      }
+      socket?.close();
     } catch (error) {
       console.log('[WebSocketClient] 关闭连接时出错:', error);
-      this.ws = null;
     }
     
     this.updateStatus(ConnectionStatus.DISCONNECTED);
@@ -325,13 +326,13 @@ export class WebSocketClient {
   /**
    * 停止重连
    */
-  private stopReconnect(): void {
+  private stopReconnect(resetAttempts = true): void {
     try {
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
-      this.reconnectAttempts = 0;
+      if (resetAttempts) this.reconnectAttempts = 0;
     } catch (error) {
       console.log('[WebSocketClient] 停止重连时出错:', error);
     }

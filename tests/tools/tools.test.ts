@@ -203,6 +203,11 @@ const { dataRefStore } = await import('../../utils/data-ref-store');
 // ==================== 1. 注册契约 ====================
 
 registerAllTools();
+if (process.argv[2] === '--export-connector-references' || process.argv[2] === '--check-connector-references') {
+  const { exportConnectorReferences } = await import('./connector-tool-references');
+  await exportConnectorReferences(toolRegistry, process.argv[2] === '--check-connector-references');
+  process.exit(0);
+}
 // 文档工具（document_tool）**只在 sidepanel 注册**（见 tools/index.ts 的说明：
 // 它的重依赖约 2.7MB，而 background 是 service worker 入口、Vite 强制内联
 // 动态 import，静态可达就会让 background 白背这份冷启动开销）。

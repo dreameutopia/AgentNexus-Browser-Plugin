@@ -109,7 +109,26 @@ interface ItemIconSpec {
   tone: ItemTone;
 }
 
-const ICON_INDEX: ReadonlyMap<string, ItemIconSpec> = (() => {
+/**
+ * 图标索引按需构建（首次访问时惰性初始化）。
+ *
+ * ⚠️ 不能改成模块顶层的 `const ICON_INDEX = (() => ...)()`：索引构建会在
+ * **模块求值期间**就调用 `normalizeIconToken()`，而 `normalizeIconToken()`
+ * 又读取模块顶层的 `const FORMAT_CHARS_RE`——在模块自己的求值阶段读取
+ * 还没完成初始化的顶层 const，会直接抛 `ReferenceError: Cannot access
+ * 'FORMAT_CHARS_RE' before initialization`（TDZ），让整个侧边栏入口
+ * 无法执行、页面白屏。
+ *
+ * 这个问题曾实际发生过（`learn-launch-bridge-DDqutSJQ.js` 打包产物，
+ * 报错里的 `H0` 就是打包器把 `FORMAT_CHARS_RE` 压缩后的名字）。测试套件
+ * 只在 esbuild 产物上跑，而 esbuild 打包时会把 const 降级成 var、并把
+ * 索引构建挪到正则赋值之前，于是源码级的 TDZ 在测试里被掩盖、到真实
+ * 扩展产物里才暴露——因此这里必须保持惰性求值，不能退回顶层 IIFE。
+ */
+let iconIndexCache: ReadonlyMap<string, ItemIconSpec> | null = null;
+
+function iconIndex(): ReadonlyMap<string, ItemIconSpec> {
+  if (iconIndexCache !== null) return iconIndexCache;
   const map = new Map<string, ItemIconSpec>();
   /** 别名归属（规范名），只用于冲突报错时指明是谁撞了谁 */
   const owners = new Map<string, string>();
@@ -128,10 +147,11 @@ const ICON_INDEX: ReadonlyMap<string, ItemIconSpec> = (() => {
   for (const [name, svg, tone = 'neutral', aliases = []] of ROWS) {
     const spec: ItemIconSpec = { svg, tone };
     claim(name, name, spec);
-    for (const alias of aliases) claim(normalizeIconToken(alias), name, spec);
+    for (const alias of aliases) claim(alias, name, spec);
   }
+  iconIndexCache = map;
   return map;
-})();
+}
 
 /** 规范图标名（提示词按此顺序教给模型；与图标表同序） */
 export const ITEM_ICON_NAMES: readonly string[] = ROWS.map(([name]) => name);
@@ -240,6 +260,7 @@ export interface ResolvedItemIcon {
  */
 export function resolveItemIcon(raw: string): ResolvedItemIcon {
   const token = normalizeIconToken(raw);
+  const index = iconIndex();
 
   // 「图标:色调」与「色调:图标」两种写法都认（按哪一半能解析成色调判定）
   let iconToken = token;
@@ -249,7 +270,7 @@ export function resolveItemIcon(raw: string): ResolvedItemIcon {
     const left = token.slice(0, separator);
     const right = token.slice(separator + 1);
     const leftTone = resolveItemTone(left);
-    if (leftTone && !ICON_INDEX.has(left) && ICON_INDEX.has(right)) {
+    if (leftTone && !index.has(left) && index.has(right)) {
       iconToken = right;
       tone = leftTone;
     } else {
@@ -262,7 +283,7 @@ export function resolveItemIcon(raw: string): ResolvedItemIcon {
   // 流程图的节点底色要用
   if (NO_ICON_TOKENS.has(iconToken)) return { kind: 'none', svg: '', tone: tone ?? 'neutral' };
 
-  const spec = ICON_INDEX.get(iconToken);
+  const spec = index.get(iconToken);
   if (spec) return { kind: 'icon', svg: spec.svg, tone: tone ?? spec.tone };
 
   // 认不出：中性圆点占位。token 本身若是色调词（[good]）则保留其颜色

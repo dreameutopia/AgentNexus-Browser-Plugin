@@ -214,7 +214,14 @@ const barsOf = (columns, rows, extra = {}) => {
   assert.ok(clamped.includes('style="width:100.00%"'), '超出满格钳到 100%');
   assert.ok(clamped.includes('style="width:0.00%"'), '负数钳到 0%');
   assert.equal(count(clamped, 'bar-row-empty'), 1, '解析不出的行标记为空行');
-  assert.equal(buildEnvelopeComponentBlock(parseRichEnvelope('{"type":"bars","columns":["a","b"],"rows":[["x","y"]]}').envelope), null, '没有数值列降级源码');
+  // 没有数值列（典型是「问题 / 说明」这类纯文本清单）：不降级源码，改判为表格
+  const textOnly = barsOf(
+    ['问题', '说明'],
+    [['自动化通道无鉴权', 'WS 客户端里检索不到任何 token/secret']],
+  );
+  assert.ok(textOnly.includes('component-table-block'), '没有数值列改判为表格');
+  assert.equal(textOnly.includes('component-bars-block'), false, '不再尝试画指标条');
+  assert.ok(textOnly.includes('自动化通道无鉴权'), '数据与顺序保留');
 
   // XSS
   const xss = barsOf(['指标', '数值', '结论'], [['<img src=x onerror=alert(1)>', 50, '<script>alert(2)</script>']]);
@@ -243,6 +250,14 @@ const barsOf = (columns, rows, extra = {}) => {
   assert.ok(html.includes('component-block-source'), '信封 source 渲染为来源脚注');
   assert.equal(count(html, 'component-save-btn'), 1);
   assert.equal(html.includes('code-block-wrapper'), false, '成功渲染时不残留代码块');
+
+  // 纯文本 bars（问题 / 说明）：同样不残留代码块，改判表格且保留标题
+  const textOnly = markdownRenderer.renderMessage(
+    '```component\n{"type":"bars","title":"高风险项（按影响排序）","columns":["问题","说明"],"rows":[["自动化通道无鉴权","WS 客户端里检索不到任何 token/secret"]]}\n```',
+  );
+  assert.ok(textOnly.includes('component-table-block'), '纯文本 bars 渲染为表格');
+  assert.ok(textOnly.includes('component-block-title">高风险项（按影响排序）</div>'), '标题保留');
+  assert.equal(textOnly.includes('code-block-wrapper'), false, '不再降级为代码块');
 }
 
 // ==================== B. flow：解析器 ====================

@@ -481,10 +481,22 @@ export default defineBackground(() => {
     // 通知 WS 客户端以该端口连接桌面端本地 Server
     if (message.type === 'RELAY_PORT_DETECTED') {
       const port = Number(message.relayPort);
-      if (Number.isInteger(port) && port > 0 && port < 65536) {
-        backgroundWebSocket.applyRelayPort(port);
+      const url = sender.url && URL.canParse(sender.url) ? new URL(sender.url) : null;
+      const valid = sender.frameId === 0 && url && ['http:', 'https:'].includes(url.protocol)
+        && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+        && (url.pathname === '/trigger-connect' || (url.pathname === '/connect' && port === Number(url.port)))
+        && Number.isInteger(port) && port > 0 && port < 65536;
+      if (!valid) {
+        sendResponse({ success: false });
+      } else {
+        void backgroundWebSocket.applyRelayPort(port).then(
+          () => sendResponse({ success: true }),
+          error => {
+            console.warn('[BackgroundWebSocket] 无法应用本地中转端口', error);
+            sendResponse({ success: false });
+          },
+        );
       }
-      sendResponse({ success: true });
       return true;
     }
     

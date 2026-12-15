@@ -353,7 +353,10 @@ const neverSettles = async (): Promise<ToolResult> =>
   const active = toolExecutionEngine.getActiveRoundId(runtime.chatId);
   assert.ok(active, '工具批次期间应存在进行中的轮次');
   toolExecutionEngine.closeRound(runtime.chatId, active!);
-  const outcome = await pending;
+  const outcome = await Promise.race([
+    pending,
+    sleep(2000).then(() => { throw new Error('关闭轮次后未及时结束执行中的工具'); }),
+  ]);
   assert.equal(outcome.committed, false, '轮次失效时结果不得写入模型上下文');
   assert.equal(outcome.messages.length, 0, '失效轮次不产出任何协议消息（由占位响应维持配对）');
   // 但结算必须照常发生：工具卡片停在 pending 会让用户以为还在跑。

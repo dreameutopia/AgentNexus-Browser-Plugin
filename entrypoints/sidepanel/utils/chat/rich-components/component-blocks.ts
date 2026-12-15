@@ -26,6 +26,7 @@
 import { escapeHtml } from '../html-escape';
 import { TREND_ARROW_SVG } from '../stat-card';
 import { t } from '@/utils/i18n/core';
+import { statFields } from './stat-cells';
 import { coerceNumber, type NormalizedEnvelope, type RichCell } from './envelope';
 import { resolveItemTone, type ItemTone } from './item-list-icons';
 import { buildComponentSaveAction, buildComponentSaveActionInline } from './component-actions';
@@ -117,57 +118,6 @@ function wrapBlock(extraClass: string, title: string, inner: string, source = ''
 // ==================== stat（信封 → 复用统计卡 DOM 契约） ====================
 
 /**
- * stat 列语义：指标 / 当前值 / 可选说明 / 可选变化（变化约定放**最后一列**）。
- * 变化列可整列省略——没有确切变化数据就不渲染趋势元素，不用占位符顶替。
- * 列名识别优先于位置：历史消息的旧列序「指标 / 当前值 / 变化 / 说明」仍能
- * 正确取到趋势与说明，不会把说明误画成涨跌。
- */
-const STAT_TREND_COLUMN_RE = /变化|环比|同比|涨跌|增幅|趋势|trend|delta|change/i;
-const STAT_NOTE_COLUMN_RE = /说明|备注|注释|note|remark|desc/i;
-
-/**
- * 解析 stat 列角色（列名优先，未标注时按位置约定回落）。返回 -1 = 该角色不存在。
- * 位置约定：第 1/2 列固定为指标与当前值，第 3 列是说明，最后一列是变化；
- * 最后一列已被列名标注为说明时不再猜它是变化。
- */
-function resolveStatColumns(columns: readonly string[]): { trend: number; note: number } {
-  const trendByLabel = columns.findIndex(col => STAT_TREND_COLUMN_RE.test(col));
-  const noteByLabel = columns.findIndex(col => STAT_NOTE_COLUMN_RE.test(col));
-
-  let trend = trendByLabel;
-  if (trend < 0 && columns.length >= 3 && noteByLabel !== columns.length - 1) {
-    trend = columns.length - 1;
-  }
-
-  let note = noteByLabel;
-  if (note < 0) {
-    for (let i = 2; i < columns.length; i++) {
-      if (i !== trend) {
-        note = i;
-        break;
-      }
-    }
-  }
-  return { trend, note };
-}
-
-/**
- * 趋势单元格 → 方向 + 展示文本；不构成趋势（空 / 占位符 / 中性文本 / 0）返回 null。
- * 只有「符号 + 数字」才算涨跌（"+12.3%" / "-8.2%" / -8）：单独的 "-"、"—"、
- * "持平" 这类占位或中性值一律不渲染箭头，避免把缺失数据画成下跌。
- */
-function trendOf(value: RichCell): { direction: 'up' | 'down'; text: string } | null {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value === 0) return null;
-    return { direction: value < 0 ? 'down' : 'up', text: `${value > 0 ? '+' : ''}${value}` };
-  }
-  if (typeof value !== 'string') return null;
-  const text = value.trim();
-  if (!/^[+-]\s*[\d.]/.test(text)) return null;
-  return { direction: text.startsWith('-') ? 'down' : 'up', text };
-}
-
-/**
  * 信封 stat → 统计卡组。产出与 stat-card.ts 完全一致的 DOM
  * （.stat-card-block / .stat-cards / .stat-card…），零新增样式。
  * 变化与说明子元素按数据有无渲染：取不到就不输出（指标 / 当前值仍必填）。
@@ -177,15 +127,12 @@ function trendOf(value: RichCell): { direction: 'up' | 'down'; text: string } | 
 function buildStatBlock(env: NormalizedEnvelope): string | null {
   if (env.rows.length > STAT_MAX_ROWS) return buildTableBlock(env);
 
-  const roles = resolveStatColumns(env.columns);
   const cards: string[] = [];
   for (const row of env.rows) {
     const label = row[0] === null ? '' : String(row[0]).trim();
     const value = row[1] === null ? '' : String(row[1]).trim();
     if (!label || !value) continue;
-    const trend = roles.trend >= 0 ? trendOf(row[roles.trend]) : null;
-    const noteCell = roles.note >= 0 ? row[roles.note] : null;
-    const note = noteCell === null ? '' : String(noteCell).trim();
+    const { trend, note } = statFields(env.columns, row);
 
     const parts: string[] = ['<div class="stat-card">'];
     parts.push(`<div class="stat-card-label">${escapeHtml(label)}</div>`);
@@ -227,8 +174,7 @@ function isNumericColumn(rows: RichCell[][], colIndex: number): boolean {
     const cell = row[colIndex];
     if (cell === null || cell === '') continue;
     nonNull++;
-    if (typeof cell === 'number') numeric++;
-    else if (typeof cell === 'string' && /^[+-]?(\d+(\.\d+)?|\.\d+)/.test(cell.trim())) numeric++;
+    if (coerceNumber(cell) !== null) numeric++;
   }
   return nonNull >= 2 && numeric / nonNull >= 0.7;
 }
@@ -238,7 +184,7 @@ function isNumericColumn(rows: RichCell[][], colIndex: number): boolean {
  * 注意：<table> 必须带 class（component-data-table）——markdown 渲染期的
  * wrapTables 会按字面 `<table>` 匹配并包工具栏，带属性即不匹配。
  */
-function buildTableBlock(env: NormalizedEnvelope): string | null {
+export function buildTableBlock(env: NormalizedEnvelope): string {
   const numericCols = env.columns.map((_, index) => isNumericColumn(env.rows, index));
 
   const head = env.columns
@@ -251,7 +197,7 @@ function buildTableBlock(env: NormalizedEnvelope): string | null {
         .map((cell, index) => {
           const statusCls = statusClassOf(cell);
           const classes = [numericCols[index] ? 'num' : '', statusCls].filter(Boolean).join(' ');
-          return `<td${classes ? ` class="${classes}"` : ''}>${escapeHtml(cellDisplay(cell))}</td>`;
+          return `<td${classes ? ` class="${classes}"` : ''}${cell === null ? ' data-missing="true"' : ''}>${escapeHtml(cellDisplay(cell))}</td>`;
         })
         .join('')}</tr>`,
     )
@@ -530,9 +476,11 @@ function barsColumnRoles(env: NormalizedEnvelope): (BarsRole | null)[] {
       index => BARS_VALUE_COLUMN_RE.test(env.columns[index]) && env.rows.some(row => isNumericCell(row[index])),
     ) ?? -1;
   if (valueCol < 0) {
-    valueCol = free.find(index => isNumericColumn(env.rows, index)) ?? -1;
+    valueCol = free.find(index => index > 0 && (
+      isNumericColumn(env.rows, index) || (env.rows.length === 1 && isNumericCell(env.rows[0][index]))
+    )) ?? -1;
   }
-  if (valueCol < 0) return roles; // 没有数值列：调用方降级
+  if (valueCol < 0) return roles; // 没有数值列：调用方改判表格
   claim(valueCol, 'value');
 
   // 3. 指标列：剩余列里先找列名语义命中的，否则取第一列
@@ -564,6 +512,8 @@ function barsToneOfCell(value: RichCell): ItemTone {
  * 每行 = 指标名 + 一条按数值占比填充的横条 + 右侧结论；数值满格取可选字段 max，
  * 未声明时按 100（全部取值都是 0~1 的小数时按 1）；超出满格的值钳到满格。
  * 超过 20 行判建模超限（提示词教「超出改用 table」）：改判为表格，数据不丢。
+ * 没有数值列（典型是「问题 / 说明」这类纯文本清单）同样改判为表格：指标条
+ * 承载不了纯文本，但没必要因此把整块数据降级成源码。
  */
 function buildBarsBlock(env: NormalizedEnvelope): string | null {
   if (env.rows.length > BARS_MAX_ROWS) return buildTableBlock(env);
@@ -574,11 +524,11 @@ function buildBarsBlock(env: NormalizedEnvelope): string | null {
   const labelIdx = indexOf('label');
   const toneIdx = indexOf('tone');
   const noteIdxs = roles.map((role, index) => (role === 'note' ? index : -1)).filter(index => index >= 0);
-  if (valueIdx < 0 || labelIdx < 0) return null;
+  if (valueIdx < 0 || labelIdx < 0) return buildTableBlock(env);
 
   const values = env.rows.map(row => coerceNumber(row[valueIdx]));
   const validValues = values.filter((value): value is number => value !== null);
-  if (validValues.length === 0) return null;
+  if (validValues.length === 0) return buildTableBlock(env);
 
   // 满格：显式 max 优先；否则全部取值都在 0~1 之间且至少一个带小数 → 按 1（比例 / 系数写法），
   // 其余按 100（评分 / 百分比）

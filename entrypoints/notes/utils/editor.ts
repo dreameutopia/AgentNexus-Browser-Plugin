@@ -12,7 +12,7 @@
 import StarterKit from '@tiptap/starter-kit';
 import Image from '@tiptap/extension-image';
 import { Placeholder } from '@tiptap/extensions';
-import type { AnyExtension } from '@tiptap/core';
+import type { AnyExtension } from '@tiptap/vue-3';
 import { t } from '@/utils/i18n';
 
 export function createEditorExtensions(): AnyExtension[] {

@@ -520,6 +520,15 @@
   font-size: 11px;
 }
 
+/* PlantUML 降级到后端渲染时的来源说明（云端服务不可用） */
+.diagram-block .diagram-source-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary, #787671);
+  text-align: center;
+}
+
 /* 图表主体：占位态给出呼吸感与最小高度，避免渲染完成前后块高度跳变 */
 .diagram-block .diagram-body {
   padding: 14px;
@@ -2462,10 +2471,7 @@ table.component-data-table td {
   padding: 5px 10px;
   border-bottom: 1px solid var(--line-soft, #e4e2de);
   text-align: left;
-  white-space: nowrap;
   max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 table.component-data-table th {

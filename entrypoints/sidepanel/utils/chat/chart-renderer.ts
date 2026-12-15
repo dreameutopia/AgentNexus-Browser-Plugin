@@ -310,10 +310,11 @@ function sweepDetachedEntries(): void {
  * 渲染层据此降级为源码展示——模型原始输出对用户仍可见。
  */
 function sanitizeDerivedOption(code: string): { ok: true; json: string } | { ok: false; error: string } {
-  const parsed = parseRichEnvelope(code);
+  const parsed = parseRichEnvelope(code, true);
   if (!parsed.ok) {
     return { ok: false, error: `组件数据解析失败：${parsed.error}` };
   }
+  if (parsed.envelope.type !== 'chart') return { ok: false, error: '组件类型不是 chart' };
   const derived = deriveChartOption(parsed.envelope);
   if (!derived.ok) {
     return { ok: false, error: `图表派生失败：${derived.error}` };

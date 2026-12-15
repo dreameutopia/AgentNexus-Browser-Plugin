@@ -244,7 +244,7 @@ JSON Schema 是无需 eval 的有界解释器，当前支持 type、properties�
 
 ## 官方目录与市场
 
-在线市场由官方签名目录驱动：目录托管在官方 `AgentNexus-Browse-Plugin-Registry` 仓库的 GitHub Pages（`catalog.json`），目录 URL 与 Ed25519 目录公钥**内置在扩展构建里**（`utils/plugins/official-catalog.ts`），用户在插件中心搜索、安装、更新全程不接触任何密钥——签名验证、防重放（递增序号）、有效期检查全部在后台静默完成。
+在线市场由官方签名目录驱动：目录托管在官方 `AgentNexus-Browser-Plugin-Registry` 仓库的 GitHub Pages（`catalog.json`），目录 URL 与 Ed25519 目录公钥**内置在扩展构建里**（`utils/plugins/official-catalog.ts`），用户在插件中心搜索、安装、更新全程不接触任何密钥——签名验证、防重放（递增序号）、有效期检查全部在后台静默完成。
 
 - 发现页默认按关键词本地筛选官方目录条目；「搜索 GitHub 社区」按钮扩展到社区搜索（结果明确标注未审核）。
 - 打开插件中心自动检查已安装插件的更新（后台 6 小时节流、逐项容错、GitHub 限流即中止），发现新版本仅提示「可更新 vX.Y.Z」，安装仍走审查确认。
@@ -276,7 +276,7 @@ JSON Schema 是无需 eval 的有界解释器，当前支持 type、properties�
 npm run plugin:sdk -- catalog-sign unsigned-catalog.json --key catalog-private-jwk.json --out catalog.json
 ```
 
-目录登记流程：向官方 `AgentNexus-Browse-Plugin-Registry` 仓库提交 PR，在 `plugins/` 下新增登记条目（字段与上表 `plugins[]` 单条一致）；CI 校验字段格式、核对对应 GitHub Release 资产存在且摘要一致、下载验签并比对插件身份后，以递增序号重建签名目录并发布到 Pages。目录签名与插件作者签名职责不同；目录公钥不从目录自身取得，轮换目录密钥需随扩展版本分发新公钥（与发布者密钥丢失同规则：不可用旧身份接管）。
+目录登记流程：向官方 `AgentNexus-Browser-Plugin-Registry` 仓库提交 PR，在 `plugins/` 下新增登记条目（字段与上表 `plugins[]` 单条一致）；CI 校验字段格式、核对对应 GitHub Release 资产存在且摘要一致、下载验签并比对插件身份后，以递增序号重建签名目录并发布到 Pages。目录签名与插件作者签名职责不同；目录公钥不从目录自身取得，轮换目录密钥需随扩展版本分发新公钥（与发布者密钥丢失同规则：不可用旧身份接管）。
 
 目录撤销名单、发布者子密钥轮换、OAuth 服务授权和第三方 UI 贡献是后续独立 API 扩展，不默认放权；社区项明确显示未审核，不宣称 GitHub 账号已经过官方认证。
 

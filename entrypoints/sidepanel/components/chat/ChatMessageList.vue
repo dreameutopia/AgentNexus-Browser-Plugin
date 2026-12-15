@@ -50,6 +50,7 @@ import { t } from '@/utils/i18n';
 import type { ExtendedChatMessage, MessageFeedback, MessagePart } from '../../types/chat';
 import { installDiagramRenderer, processDiagrams } from '../../utils/chat/diagram-renderer';
 import { installChartRenderer, processCharts } from '../../utils/chat/chart-renderer';
+import { processRichInteractions } from '../../utils/chat/rich-components/rich-interactions';
 import { installAgentImageRenderer, processAgentImages, AGENT_IMAGE_OPEN_EVENT } from '../../utils/chat/agent-image-renderer';
 import type { AgentImageOpenDetail } from '../../utils/chat/agent-image-renderer';
 import MessageItem from './MessageItem.vue';
@@ -57,6 +58,7 @@ import SkillCapturePrompt from './SkillCapturePrompt.vue';
 import ImageViewer from './ImageViewer.vue';
 import { skillCaptureState } from '../../utils/chat/skill-capture';
 import './chat-message-list.css';
+import './rich-view.css';
 
 const props = defineProps<{
   chatId?: string;
@@ -388,6 +390,7 @@ const scheduleDiagramScan = () => {
   window.clearTimeout(diagramScanTimer);
   diagramScanTimer = window.setTimeout(() => {
     if (messagesContainer.value) {
+      processRichInteractions(messagesContainer.value);
       processDiagrams(messagesContainer.value);
       processCharts(messagesContainer.value);
       processAgentImages(messagesContainer.value);
@@ -401,6 +404,7 @@ onMounted(() => {
   installAgentImageRenderer();
   document.addEventListener(AGENT_IMAGE_OPEN_EVENT, onAgentImageOpen);
   if (messagesContainer.value) {
+    processRichInteractions(messagesContainer.value);
     processDiagrams(messagesContainer.value);
     processCharts(messagesContainer.value);
     processAgentImages(messagesContainer.value);

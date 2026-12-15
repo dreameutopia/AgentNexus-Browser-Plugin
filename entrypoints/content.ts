@@ -204,6 +204,16 @@ function hideSaveToast() {
  * 隔离世界不可直接访问，经注入的 <script> 读取后 postMessage 回传。
  */
 function injectRelayPortSniffer() {
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  if (!loopback || !['http:', 'https:'].includes(location.protocol) ||
+      !['/connect', '/trigger-connect'].includes(location.pathname)) return;
+  if (location.pathname === '/connect') {
+    const port = Number(document.querySelector('meta[name="agentnexus-relay-port"]')?.getAttribute('content'));
+    if (Number.isInteger(port) && port > 0 && port < 65536 && port === Number(location.port)) {
+      chrome.runtime.sendMessage({ type: 'RELAY_PORT_DETECTED', relayPort: port }).catch(() => {});
+      return;
+    }
+  }
   const BRIDGE_EVENT = '__agentnexus_relay_port__';
 
   // 先监听主世界回传
@@ -213,6 +223,7 @@ function injectRelayPortSniffer() {
     }
     const port = event.data.relayPort;
     if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536) {
+      if (location.pathname === '/connect' && port !== Number(location.port)) return;
       console.log('[RelayPortSniffer] 检测到 relayPort:', port);
       chrome.runtime.sendMessage({ type: 'RELAY_PORT_DETECTED', relayPort: port }).catch(() => {
         // background 可能未就绪，忽略（background 启动即用默认端口 52715）

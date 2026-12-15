@@ -9,22 +9,22 @@
 ## 复审结论（要修复的问题）
 
 1. **运行时技能快照未去重 / 名称未收敛**
-   [runtime-builder.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/core/runtime/runtime-builder.ts) 在 `input.skillNames.filter(...)` 的回调里以副作用方式 `push` 快照。若调用方传入重复 id，`runtime.selectedSkills` 会带重复项；`skill.name` 为空时气泡会渲染空行。落库侧虽有归一化，但运行期快照本身应满足「干净、可直接展示」的契约。
+   [runtime-builder.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/core/runtime/runtime-builder.ts) 在 `input.skillNames.filter(...)` 的回调里以副作用方式 `push` 快照。若调用方传入重复 id，`runtime.selectedSkills` 会带重复项；`skill.name` 为空时气泡会渲染空行。落库侧虽有归一化，但运行期快照本身应满足「干净、可直接展示」的契约。
 
 2. **隐藏续跑轮携带技能快照语义不清**
-   [conversation-engine.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/core/conversation/conversation-engine.ts) 的 `appendUserMessage` 对 synthetic（守卫停止后的「继续」）隐藏轮也写入 `skills`。该轮不是用户发起、气泡也不渲染，写入会让「这条记录用了哪些技能」产生歧义。
+   [conversation-engine.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/core/conversation/conversation-engine.ts) 的 `appendUserMessage` 对 synthetic（守卫停止后的「继续」）隐藏轮也写入 `skills`。该轮不是用户发起、气泡也不渲染，写入会让「这条记录用了哪些技能」产生歧义。
 
 3. **读取侧缺少脏数据防御**
-   [App.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/views/App.vue) 的 `recordToUiMessage` 直接透传 `agentId` / `agentName` / `skills`。字段类型异常（非字符串、非数组、重复 id、空 name）会一路传到渲染层。
+   [App.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/views/App.vue) 的 `recordToUiMessage` 直接透传 `agentId` / `agentName` / `skills`。字段类型异常（非字符串、非数组、重复 id、空 name）会一路传到渲染层。
 
 4. **气泡组件对 props 的防御不足**
-   [UserMessageBubble.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/components/chat/UserMessageBubble.vue) 的 `skills` 直接 `props.skills ?? []`：脏数据可能产生重复 `:key` 或空白技能行。
+   [UserMessageBubble.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/components/chat/UserMessageBubble.vue) 的 `skills` 直接 `props.skills ?? []`：脏数据可能产生重复 `:key` 或空白技能行。
 
 5. **`@智能体` 可能渲染为空标识**
-   [MessageItem.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/components/chat/MessageItem.vue) 的 `userAgentLabel` 在「智能体被解析到但展示名为空」时返回 `''`，模板仍会渲染 `@`；同时 `agentId?.trim()` 假定入参一定是字符串。
+   [MessageItem.vue](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/components/chat/MessageItem.vue) 的 `userAgentLabel` 在「智能体被解析到但展示名为空」时返回 `''`，模板仍会渲染 `@`；同时 `agentId?.trim()` 假定入参一定是字符串。
 
 6. **重复样式**
-   [chat-message-list.css](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/entrypoints/sidepanel/components/chat/chat-message-list.css) 中 `.message.user .message-content` 的灰底/内边距/圆角已被 `.user-bubble` 与 `.user-bubble .message-content` 完全接管，属于重复且易漂移的样式源。
+   [chat-message-list.css](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/entrypoints/sidepanel/components/chat/chat-message-list.css) 中 `.message.user .message-content` 的灰底/内边距/圆角已被 `.user-bubble` 与 `.user-bubble .message-content` 完全接管，属于重复且易漂移的样式源。
 
 ## 实施步骤
 
@@ -64,10 +64,10 @@
 - 保留 `.message-content` 基础排版（字号/行高/换行）与助手消息样式。
 
 ### 7. 测试
-- [tests/user-bubble/run.mjs](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/tests/user-bubble/run.mjs)
+- [tests/user-bubble/run.mjs](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/tests/user-bubble/run.mjs)
   - 新增一组「脏技能快照」用例：`[{id:'a',name:'技能A'},{id:'a',name:'重复'},{id:'b',name:'   '}]` → 只渲染两行，第二行名称为 `b`，不出现重复行；
   - 保留现有固定宽度、单行技能、`@智能体` 断言。
-- [tests/chat-ui/vision-timeline.test.mjs](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/tests/chat-ui/vision-timeline.test.mjs)
+- [tests/chat-ui/vision-timeline.test.mjs](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/tests/chat-ui/vision-timeline.test.mjs)
   - 若现有断言覆盖 synthetic 记录字段，补充「隐藏轮不写 skills」期望；否则保持不动。
 - 不改动其它测试口径。
 
@@ -75,7 +75,7 @@
 
 1. `npm run compile`（类型检查 + 构建）；
 2. `npm run test:all`（含 user-bubble / message-collapse / chat-ui 等）；
-3. 若可用，运行 [.preview/user-bubble-preview.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browse-Plugin/.preview/user-bubble-preview.ts) 对应预览，人工确认：
+3. 若可用，运行 [.preview/user-bubble-preview.ts](file:///d:/WorkSpace/AgentNexus/AgentNexus-Browser-Plugin/.preview/user-bubble-preview.ts) 对应预览，人工确认：
    - 短消息气泡仍为固定 80% 宽；
    - 技能清单逐行展示、长名省略、无重复；
    - 底部 `@智能体` 靠左、复制按钮靠右；

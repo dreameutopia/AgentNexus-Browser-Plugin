@@ -35,6 +35,8 @@ import {
   HOST_CAPABILITIES,
 } from './websocket-types';
 
+const relayPortKey = 'automationRelayPort';
+
 class BackgroundWebSocket {
   private client!: WebSocketClient;
   private toolExecutor!: ToolExecutor;
@@ -90,7 +92,10 @@ class BackgroundWebSocket {
       console.log('[BackgroundWebSocket] docker 模式：直连后端');
     } else {
       const browserUuid = await resolveBrowserUuid();
-      url = `ws://localhost:${DEFAULT_FRONTEND_RELAY_PORT}`;
+      const stored = await chrome.storage.local.get(relayPortKey).catch(() => ({} as Record<string, unknown>));
+      const port = stored[relayPortKey];
+      url = `ws://localhost:${typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536
+        ? port : DEFAULT_FRONTEND_RELAY_PORT}`;
       relayConfig = {
         browserUuid,
         pluginVersion: __APP_VERSION__ || '0.0.0',
@@ -444,6 +449,9 @@ class BackgroundWebSocket {
     this.client.updateUrl(targetUrl);
     this.isRegistered = false;
     this.client.disconnect();
+    void chrome.storage.local.set({ [relayPortKey]: port }).catch(error => {
+      console.warn('[BackgroundWebSocket] 无法保存本地中转端口', error);
+    });
     await this.connect();
   }
 

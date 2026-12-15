@@ -250,8 +250,8 @@ If you wish to use this project in proprietary software or commercial products t
 
 ## 📮 Contact & Links
 
-- 🐛 [Issue Tracker](https://github.com/dreameutopia/AgentNexus-Browse-Plugin/issues)
-- 💬 [Discussions](https://github.com/dreameutopia/AgentNexus-Browse-Plugin/discussions)
+- 🐛 [Issue Tracker](https://github.com/dreameutopia/AgentNexus-Browser-Plugin/issues)
+- 💬 [Discussions](https://github.com/dreameutopia/AgentNexus-Browser-Plugin/discussions)
 
 ---
 

@@ -32,7 +32,8 @@
  *    扫描时就地升级为新图表块，历史记录里的图表同样获得渲染能力。
  */
 
-import { t } from '@/utils/i18n';
+import { t } from '@/utils/i18n'
+import { getApiUrl } from '../../config/api-config';
 import { escapeHtml } from './html-escape';
 import {
   registerDiagramImageSource,
@@ -43,7 +44,10 @@ import {
 const PLANTUML_SERVER = 'https://www.plantuml.com/plantuml/svg/';
 
 /** PlantUML 图片加载超时：服务器挂起（不触发 onerror/onload）时的兜底 */
-const PLANTUML_TIMEOUT_MS = 20_000;
+const PLANTUML_TIMEOUT_MS = 20_000
+
+/** 后端 PlantUML 服务超时（含排队 + 渲染；云端不可用后的降级路径） */
+const PLANTUML_BACKEND_TIMEOUT_MS = 30_000;
 
 /** 渲染失败时错误细节的展示截断长度（防止超长堆栈撑爆消息气泡） */
 const ERROR_DETAIL_MAX_LENGTH = 300;
@@ -146,29 +150,112 @@ async function renderMermaidInto(body: HTMLElement, code: string): Promise<void>
   }
 }
 
-/** PlantUML：编码源码后从公共服务器加载 SVG 图片（带超时守卫与网络终止） */
-async function renderPlantumlInto(body: HTMLElement, code: string): Promise<void> {
-  const { encode64 } = await import('plantuml-encoder');
-  const encoded = encode64(code);
-  if (!encoded) {
-    throw new Error('PlantUML 源码编码结果为空');
+/** PlantUML Base64 变体（官方 encode6bit；与 plantuml-encoder/lib/encode64.js 等价） */
+function plantumlBase64(bytes: Uint8Array): string {
+  const encode6bit = (value: number): string => {
+    if (value < 10) return String.fromCharCode(48 + value);
+    if (value < 36) return String.fromCharCode(65 + value - 10);
+    if (value < 62) return String.fromCharCode(97 + value - 36);
+    return value === 62 ? '-' : value === 63 ? '_' : '?';
+  };
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b1 = bytes[i];
+    const b2 = bytes[i + 1] ?? 0;
+    const b3 = bytes[i + 2] ?? 0;
+    out += encode6bit(b1 >> 2)
+      + encode6bit(((b1 & 0x3) << 4) | (b2 >> 4))
+      + encode6bit(((b2 & 0xf) << 2) | (b3 >> 6))
+      + encode6bit(b3 & 0x3f);
   }
+  return out;
+}
 
-  body.innerHTML = '';
+/** 浏览器原生 deflate-raw（零依赖；不可用时抛出，由调用方回落到编码器包） */
+async function deflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  if (typeof CompressionStream === 'undefined') {
+    throw new Error('当前运行环境不支持 CompressionStream');
+  }
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(data);
+      controller.close();
+    },
+  });
+  // 不同 TS lib 版本对 CompressionStream 的泛型标注不一致（BufferSource vs Uint8Array），
+  // 这里只在类型层放宽，运行时语义不变
+  const compressed = source.pipeThrough(
+    new CompressionStream('deflate-raw') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+  );
+  return new Uint8Array(await new Response(compressed).arrayBuffer());
+}
+
+/** 从编码器包模块里取出 encode（兼容 CJS / ESM / default 命名空间三种互操作形态） */
+function pickEncoder(mod: unknown): ((code: string) => string) | null {
+  if (typeof mod !== 'object' || mod === null) return null;
+  const record = mod as { encode?: unknown; default?: unknown };
+  const nested = typeof record.default === 'object' && record.default !== null
+    ? (record.default as { encode?: unknown }).encode
+    : undefined;
+  for (const candidate of [record.encode, nested]) {
+    if (typeof candidate === 'function') return candidate as (code: string) => string;
+  }
+  return null;
+}
+
+/**
+ * PlantUML 源码 → 服务器 URL 段。
+ * 优先浏览器原生 deflate-raw（零依赖、无打包互操作风险），不可用时回落 plantuml-encoder 的
+ * `encode`（该包的真实导出是 encode/decode；encode64 只是其内部模块名，不是导出，
+ * 调用它必然得到 “encode64 is not a function”）。
+ */
+async function encodePlantuml(code: string): Promise<string> {
+  try {
+    const encoded = plantumlBase64(await deflateRaw(new TextEncoder().encode(code)));
+    if (encoded) return encoded;
+  } catch (error) {
+    console.info(`[DiagramRenderer] 原生 deflate 不可用，回落 plantuml-encoder: ${extractErrorMessage(error)}`);
+  }
+  const encode = pickEncoder(await import('plantuml-encoder'));
+  const encoded = encode ? encode(code) : '';
+  if (!encoded) throw new Error('PlantUML 源码编码失败（编码器不可用或源码为空）');
+  return encoded;
+}
+
+/** 释放上一次后端渲染留下的 object URL（重渲染同一块时不泄漏） */
+function releaseObjectUrl(body: HTMLElement): void {
+  const previous = body.dataset.objectUrl;
+  if (previous) {
+    URL.revokeObjectURL(previous);
+    delete body.dataset.objectUrl;
+  }
+}
+
+/** 给 Promise 加超时（后端调用没有原生超时，挂了必须能降级） */
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(
+      () => reject(new Error(`${label}在 ${Math.round(ms / 1000)} 秒内未响应`)),
+      ms,
+    );
+    promise.then(
+      (value) => { window.clearTimeout(timer); resolve(value); },
+      (error) => { window.clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
+/** 往 body 里挂一张图片并等它加载完成（带超时守卫与网络终止） */
+function loadImage(body: HTMLElement, src: string, timeoutMs: number): Promise<void> {
   const img = document.createElement('img');
   img.alt = 'PlantUML diagram';
-
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(() => {
       // 置空 src 终止仍挂起的网络请求，避免孤儿加载
       img.src = '';
       img.remove();
-      reject(
-        new Error(
-          `PlantUML 服务器在 ${PLANTUML_TIMEOUT_MS / 1000} 秒内未响应（可能被网络策略拦截或服务不可用）`,
-        ),
-      );
-    }, PLANTUML_TIMEOUT_MS);
+      reject(new Error(`PlantUML 图片在 ${Math.round(timeoutMs / 1000)} 秒内未加载完成（网络被拦截或服务不可用）`));
+    }, timeoutMs);
 
     img.onload = () => {
       window.clearTimeout(timer);
@@ -177,12 +264,67 @@ async function renderPlantumlInto(body: HTMLElement, code: string): Promise<void
     img.onerror = () => {
       window.clearTimeout(timer);
       img.remove();
-      reject(new Error('PlantUML 服务器请求失败（网络不可达、服务拒绝或源码超出 URL 长度限制）'));
+      reject(new Error('PlantUML 图片加载失败（网络不可达、服务拒绝或源码超出 URL 长度限制）'));
     };
 
     body.appendChild(img);
-    img.src = `${PLANTUML_SERVER}${encoded}`;
+    img.src = src;
   });
+}
+
+/** 后端 PlantUML 渲染（返回 PNG Blob）。端点与主应用一致：POST /api/v1/tool-box/plant-uml */
+async function renderPlantumlByBackend(code: string): Promise<Blob> {
+  const response = await fetch(getApiUrl('/api/v1/tool-box/plant-uml'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ umlCode: code }),
+  });
+  if (!response.ok) throw new Error(`后端 PlantUML 服务返回 ${response.status}`);
+  return await response.blob();
+}
+
+/**
+ * PlantUML：首选云端公开服务（SVG，矢量可缩放），不可用时降级到本机后端服务（PNG，同源）。
+ * 两条路径都失败才抛出，由调用方切到错误态 + 源码视图（信息不丢）。
+ */
+async function renderPlantumlInto(body: HTMLElement, code: string): Promise<void> {
+  releaseObjectUrl(body);
+  body.innerHTML = '';
+
+  // 1) 云端公开服务
+  let cloudError = '';
+  try {
+    const encoded = await encodePlantuml(code);
+    await loadImage(body, `${PLANTUML_SERVER}${encoded}`, PLANTUML_TIMEOUT_MS);
+    body.dataset.diagramSource = 'cloud';
+    return;
+  } catch (error) {
+    cloudError = extractErrorMessage(error);
+    console.warn(`[DiagramRenderer] 云端 PlantUML 服务不可用，降级后端渲染: ${cloudError}`);
+  }
+
+  // 2) 本机后端服务（同源、无跨域限制；返回 PNG）
+  body.innerHTML = '';
+  try {
+    const blob = await withTimeout(
+      renderPlantumlByBackend(code),
+      PLANTUML_BACKEND_TIMEOUT_MS,
+      '后端 PlantUML 服务',
+    );
+    const url = URL.createObjectURL(blob);
+    body.dataset.objectUrl = url;
+    await loadImage(body, url, PLANTUML_BACKEND_TIMEOUT_MS);
+    body.dataset.diagramSource = 'backend';
+    const note = document.createElement('div');
+    note.className = 'diagram-source-note';
+    note.textContent = t('sidepanel.chat.diagramRenderedByBackend');
+    body.appendChild(note);
+    return;
+  } catch (error) {
+    throw new Error(
+      `云端与后端 PlantUML 服务均不可用（云端：${cloudError}；后端：${extractErrorMessage(error)}）`,
+    );
+  }
 }
 
 /**

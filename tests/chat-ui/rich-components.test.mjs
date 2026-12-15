@@ -26,6 +26,7 @@ import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
+import { component, simulateRichOutputs, verifyRichPromptExamples } from './rich-output-simulation.mjs';
 
 const root = process.cwd();
 const outfile = path.resolve('node_modules/.cache/rich-components.mjs');
@@ -40,6 +41,7 @@ await build({
       "export { buildEnvelopeComponentBlock, buildDiffBlock } from './entrypoints/sidepanel/utils/chat/rich-components/component-blocks';",
       "export { RICH_COMPONENTS, findRichComponentByFenceLang, COMPONENT_FENCE_LANG } from './entrypoints/sidepanel/utils/chat/rich-components/registry';",
       "export { buildRichOutputSystemPrompt } from './entrypoints/sidepanel/utils/chat/rich-components/rich-output-prompt';",
+      "export { processRichInteractions } from './entrypoints/sidepanel/utils/chat/rich-components/rich-interactions';",
       "export { chartNaturalWidth, computeChartLayout, parseChartOption } from './entrypoints/sidepanel/utils/chat/chart-layout';",
       "export { sanitizeEchartsOptionJson } from './entrypoints/sidepanel/utils/chat/echarts-option-sanitizer';",
       "export { t, setLocale } from './utils/i18n/core';",
@@ -83,6 +85,7 @@ const {
   RICH_COMPONENTS,
   findRichComponentByFenceLang,
   buildRichOutputSystemPrompt,
+  processRichInteractions,
   chartNaturalWidth,
   computeChartLayout,
   parseChartOption,
@@ -127,7 +130,7 @@ setLocale('zh-CN');
   assert.ok(prompt.includes('| 形式 | 适用场景 | 怎么写 |'), '形式表头在场');
   for (const spec of RICH_COMPONENTS) {
     // 信封组件教 type 值，原生组件教围栏名——两种形式都必须在提示词里可教
-    const token = spec.form === 'envelope' ? spec.envelopeType : spec.fenceLangs[0];
+    const token = spec.form === 'native' ? spec.fenceLangs[0] : spec.envelopeType;
     assert.ok(prompt.includes(token), `组件 ${spec.id} 的输出形式 ${token} 在提示词中可教`);
   }
   assert.ok(prompt.includes('`component` · `chart` |'), 'chart 行在场');
@@ -141,6 +144,7 @@ setLocale('zh-CN');
   assert.ok(prompt.includes('`steps` 围栏 |'), 'steps 原生围栏行在场');
   assert.ok(prompt.includes('`cards` 围栏 |'), 'cards 原生围栏行在场');
   assert.ok(prompt.includes('`component` · `bars` |'), 'bars 信封行在场');
+  assert.ok(prompt.includes('`component` · `view` |'), 'view 信封行在场');
   assert.ok(prompt.includes('`flow` 围栏 |'), 'flow 原生围栏行在场');
 
   // 形状教学（模型照抄字段名即可）
@@ -186,6 +190,13 @@ setLocale('zh-CN');
   const withBogus = buildRichOutputSystemPrompt(['chart', 'bogus-component']);
   assert.ok(withBogus.includes('`component` · `chart` |'), '合法 id 保留');
   assert.ok(!withBogus.includes('bogus-component'), '未知 id 不进提示词');
+  for (const subset of [undefined, ['view'], ['chart'], ['stat'], ['flow', 'view'], ['steps', 'cards']]) {
+    const generated = buildRichOutputSystemPrompt(subset);
+    const examples = await verifyRichPromptExamples(generated, md => markdownRenderer.renderMessage(md), JSDOM);
+    assert.ok(examples > 0);
+    if (subset?.includes('view')) assert.ok(generated.includes('"type":"view"'));
+    if (subset?.length === 1 && subset[0] === 'view') assert.ok(!generated.includes('`chart`'));
+  }
 }
 
 // ==================== 3. 信封解析 ====================
@@ -828,4 +839,26 @@ function envelopeOf(json) {
   assert.ok(!disabled.includes('stat-card-block'));
 }
 
-console.log('[chat-ui] Rich components: registry / prompt / envelope / chart derivation / sync blocks / fence dispatch passed.');
+const count = await simulateRichOutputs(md => markdownRenderer.renderMessage(md, { enableCodeHighlight: false }), JSDOM);
+{
+  const body = dom.window.document.body;
+  body.innerHTML = markdownRenderer.renderMessage(component({ type: 'view', children: [
+    { type: 'checklist', items: ['Ready'] },
+    { type: 'simulator', controls: { x: [0, 10] }, outputs: { Square: ['pow', 'x', 2] } },
+  ] }));
+  const view = body.querySelector('.rich-view');
+  view.setAttribute('data-streaming', 'true');
+  processRichInteractions(body);
+  assert.equal(view.querySelector('input'), null);
+  view.removeAttribute('data-streaming');
+  processRichInteractions(body);
+  processRichInteractions(body);
+  const task = view.querySelector('.rich-checklist-item');
+  task.click();
+  assert.equal(task.getAttribute('aria-pressed'), 'true');
+  const slider = view.querySelector('input[type=range]');
+  slider.value = '7';
+  slider.dispatchEvent(new dom.window.Event('input'));
+  assert.equal(view.querySelector('.rich-sim-result strong').textContent, '49');
+}
+console.log(`[chat-ui] Rich components and ${count} simulated model outputs passed.`);

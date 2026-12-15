@@ -1,17 +1,17 @@
 {
-  "name": "AgentNexus-Browse-Helper",
+  "name": "AgentNexus-Browser-Helper",
   "description": "AgentNexus官方助手",
   "author": "AgentNexus Team",
   "license": "AGPL-3.0-or-later",
   "private": true,
   "version": "0.0.1",
-  "homepage": "https://github.com/dreameutopia/AgentNexus-Browse-Plugin#readme",
+  "homepage": "https://github.com/dreameutopia/AgentNexus-Browser-Plugin#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dreameutopia/AgentNexus-Browse-Plugin.git"
+    "url": "git+https://github.com/dreameutopia/AgentNexus-Browser-Plugin.git"
   },
   "bugs": {
-    "url": "https://github.com/dreameutopia/AgentNexus-Browse-Plugin/issues"
+    "url": "https://github.com/dreameutopia/AgentNexus-Browser-Plugin/issues"
   },
   "type": "module",
   "scripts": {
@@ -94,12 +94,15 @@
     "@types/semver": "^7.8.0",
     "@wxt-dev/module-vue": "^1.0.2",
     "dotenv": "^16.5.0",
+    "esbuild": ">=0.25.12 <0.28.0",
     "eslint": "^9.39.4",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-vue": "^10.12.0",
     "fake-indexeddb": "^6.2.7",
+    "fast-glob": "^3.3.3",
     "globals": "^17.13.0",
     "jsdom": "^26.0.0",
+    "typescript": ">=5.9.3 <6.1.0",
     "typescript-eslint": "^8.72.1",
     "vite-plugin-static-copy": "^3.0.0",
     "vue-tsc": "^2.2.8",

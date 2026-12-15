@@ -13,6 +13,11 @@ import { WebSocketClient } from '../ws/websocket-client';
 import { toolRegistry } from './tool-registry';
 import { handleCallTool } from '.';
 import { projectToolPayload, type ToolResult } from '@/common/tool-handler';
+import { saveWorkspaceOutput } from '@/utils/python-workspace/store';
+import { visionGuiRefresh } from '@/tools/vision/gui-contract';
+import { abortableDelay } from '@/utils/shared/abort';
+
+const GUI_SETTLE_MS = 2000;
 
 /**
  * 工具执行器类
@@ -85,11 +90,26 @@ export class ToolExecutor {
       if(controller.signal.aborted) throw new Error("浏览器操作已取消，结果可能未知");
       console.log(`[ToolExecutor] 工具执行完成: ${toolName}`);
 
-      // 发送成功响应
-      this.sendResponse(correlationId!, {
-        success: true,
-        result: this.formatToolResult(result),
-      });
+      let projected = this.formatToolResult(result);
+      if (chatId?.startsWith('anx-host-') && (toolName === 'screenshot' || toolName === 'vision_gui')) {
+        projected = await this.archiveVisualResult(chatId, result, projected, controller.signal);
+        if (toolName === 'screenshot' && result.success && !projected.imagePath) {
+          throw new Error('截图没有生成可同步的图片');
+        }
+        if (toolName === 'vision_gui' && result.success && visionGuiRefresh(args) === 'after') {
+          try {
+            await abortableDelay(GUI_SETTLE_MS, controller.signal);
+            const next = await handleCallTool({ name: 'screenshot', args: { mode: 'action' },
+              context: { chatId, signal: controller.signal, requestId: correlationId + '-after' } });
+            const nextMetadata = await this.archiveVisualResult(chatId, next, this.formatToolResult(next), controller.signal);
+            if (!nextMetadata.imagePath) throw new Error('图片缺失');
+            projected = { ...projected, nextScreenshot: { ...nextMetadata, settledMs: GUI_SETTLE_MS } };
+          } catch {
+            projected = { ...projected, screenshotWarning: '操作已返回结果，自动截图失败。重新截图确认，避免重复执行。' };
+          }
+        }
+      }
+      this.sendResponse(correlationId, { success: true, result: projected });
     } catch (error) {
       console.error(`[ToolExecutor] 工具执行未成功: ${toolName}`);
 
@@ -108,7 +128,22 @@ export class ToolExecutor {
    * 哪条通道是正题由生产者显式声明（ToolResult.primary），消费方只取一份——
    * 同一份事实不在外部响应里出现两次，也不会有任何一侧丢信息。
    */
-  private formatToolResult(result: any): any {
+  private async archiveVisualResult(chatId: string, result: ToolResult, metadata: Record<string, unknown>,
+                                    signal: AbortSignal): Promise<Record<string, unknown>> {
+    const encoded = (result.data as Record<string, unknown> | undefined)?.screenshot;
+    if (typeof encoded !== 'string') return metadata;
+    const prefix = 'data:image/png;base64,';
+    if (!encoded.startsWith(prefix) || encoded.length > 22 * 1024 * 1024) {
+      throw new Error('视觉结果没有合法的 PNG 图片，或图片超出传输上限');
+    }
+    const bytes = Uint8Array.from(atob(encoded.slice(prefix.length)), char => char.charCodeAt(0));
+    const file = await saveWorkspaceOutput(chatId, `outputs/vision/${crypto.randomUUID()}.png`,
+      new Blob([bytes], { type: 'image/png' }), signal);
+    const { screenshot: _screenshot, ...rest } = metadata;
+    return { ...rest, imagePath: file.path };
+  }
+
+  private formatToolResult(result: ToolResult): Record<string, unknown> {
     const projection = projectToolPayload(result as ToolResult);
     if (projection.kind === 'error') {
       throw new Error(projection.error);

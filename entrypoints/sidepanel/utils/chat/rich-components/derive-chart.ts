@@ -71,11 +71,6 @@ function seriesValue(value: RichCell): number | null {
   return coerceNumber(value);
 }
 
-/** 雷达 / 仪表用：null → 0（这两种图型不支持断点） */
-function denseValue(value: RichCell): number {
-  return coerceNumber(value) ?? 0;
-}
-
 /** 向上取整到 1 / 2 / 5 × 10^n 的「好看」上限（雷达 indicator.max / gauge.max） */
 function niceCeiling(maxValue: number): number {
   if (!Number.isFinite(maxValue) || maxValue <= 0) return 10;
@@ -127,6 +122,10 @@ export function deriveChartOption(env: NormalizedEnvelope): DeriveChartResult {
   }
 
   const kind = resolveKind(env);
+  const hasNumericData = env.rows.some(row => kind === 'scatter'
+    ? seriesValue(row[0]) !== null && seriesValue(row[1]) !== null
+    : row.slice(1).some(cell => seriesValue(cell) !== null));
+  if (!hasNumericData) return { ok: false, error: '图表没有可用的数值数据' };
   // 标题左对齐（ECharts 默认居中）：图表在消息气泡里可能窄到需要横向滚动，
   // 居中标题会落在可视区之外看不见；左对齐在所有呈现方式下都可见，
   // 也与气泡内左对齐的正文流一致。
@@ -153,7 +152,15 @@ export function deriveChartOption(env: NormalizedEnvelope): DeriveChartResult {
     };
   }
 
-  if (kind === 'pie') {
+  if (kind === 'pie' || kind === 'funnel') {
+    const data = env.rows.flatMap(row => {
+      const name = cellText(row[0]);
+      const value = seriesValue(row[1]);
+      return name && value !== null && value >= 0 ? [{ name, value }] : [];
+    });
+    if (!data.length || (kind === 'pie' && data.every(item => item.value === 0))) {
+      return { ok: false, error: '图表没有可用的非负类目数据' };
+    }
     return {
       ok: true,
       option: {
@@ -161,14 +168,10 @@ export function deriveChartOption(env: NormalizedEnvelope): DeriveChartResult {
         tooltip: { trigger: 'item' },
         series: [
           {
-            type: 'pie',
-            radius: '62%',
-            // overflow: 'none' —— ECharts 默认把超长标签截断成「404 失效: …」，
-            // 看着就是右侧被切；不截断后由 chart-layout 的自然宽度保证放得下
-            label: { formatter: '{b}: {c} ({d}%)', overflow: 'none' },
-            data: env.rows
-              .map(row => ({ name: cellText(row[0]), value: denseValue(row[1]) }))
-              .filter(item => item.name !== ''),
+            type: kind,
+            ...(kind === 'pie' ? { radius: '62%' } : {}),
+            label: kind === 'pie' ? { formatter: '{b}: {c} ({d}%)', overflow: 'none' } : { formatter: '{b}: {c}' },
+            data,
           },
         ],
       },
@@ -222,15 +225,17 @@ export function deriveChartOption(env: NormalizedEnvelope): DeriveChartResult {
   if (kind === 'radar') {
     // 转置派生：行 = 维度（indicator），其余每列 = 一个对照实体（series）。
     // 空名行在构建 indicator 与 series 值之前统一剔除——两侧必须同源同长
-    const radarRows = env.rows.filter(row => cellText(row[0]) !== '');
+    const radarRows = env.rows.flatMap(row => {
+      const name = cellText(row[0]);
+      const values = row.slice(1).map(seriesValue);
+      return name && values.every(value => value !== null && value >= 0) ? [{ name, values: values as number[] }] : [];
+    });
     if (radarRows.length === 0) {
-      return { ok: false, error: '雷达图所有行的首列（维度名）为空' };
+      return { ok: false, error: '雷达图没有带完整数值的维度' };
     }
     let maxVal = 0;
     for (const row of radarRows) {
-      for (let col = 1; col < env.columns.length; col++) {
-        maxVal = Math.max(maxVal, denseValue(row[col]));
-      }
+      maxVal = Math.max(maxVal, ...row.values);
     }
     const indicatorMax = niceCeiling(maxVal);
     return {
@@ -239,7 +244,7 @@ export function deriveChartOption(env: NormalizedEnvelope): DeriveChartResult {
         ...(title ? { title } : {}),
         tooltip: { trigger: 'item' },
         radar: {
-          indicator: radarRows.map(row => ({ name: cellText(row[0]), max: indicatorMax })),
+          indicator: radarRows.map(row => ({ name: row.name, max: indicatorMax })),
         },
         series: env.columns.slice(1).map((name, colIndex) => ({
           name: name || `系列${colIndex + 1}`,
@@ -247,29 +252,10 @@ export function deriveChartOption(env: NormalizedEnvelope): DeriveChartResult {
           data: [
             {
               name: name || `系列${colIndex + 1}`,
-              value: radarRows.map(row => denseValue(row[colIndex + 1])),
+              value: radarRows.map(row => row.values[colIndex]),
             },
           ],
         })),
-      },
-    };
-  }
-
-  if (kind === 'funnel') {
-    return {
-      ok: true,
-      option: {
-        ...(title ? { title } : {}),
-        tooltip: { trigger: 'item' },
-        series: [
-          {
-            type: 'funnel',
-            label: { formatter: '{b}: {c}' },
-            data: env.rows
-              .map(row => ({ name: cellText(row[0]), value: denseValue(row[1]) }))
-              .filter(item => item.name !== ''),
-          },
-        ],
       },
     };
   }
