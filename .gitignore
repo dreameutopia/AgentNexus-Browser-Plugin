@@ -95,6 +95,9 @@ workSpace/
 tmp/
 temp/
 
+# Local HyperFrames intro project (renders, captures and editing files)
+/browse-plugin-intro/
+
 # ========================
 # Java / Maven (legacy)
 # ========================
